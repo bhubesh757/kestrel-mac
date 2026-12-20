@@ -557,7 +557,7 @@ function Invoke-KestrelTask {
     -GateContext { param($cmd, $shot) context }, -Perform { param($cmd, $shot) }, -Confirm { param($action, $reason) $true to allow },
     -OnEvent { param($kind, $text) }. Output of the action and event blocks is discarded, so it never leaks into the result.
     #>
-    param([string]$Task, [string]$Key, [string]$Model = 'gemini-3.8-flash', [int]$MaxTurns = 25, [int]$MaxActions = 8,
+    param([string]$Task, [string]$Key, [string]$Model = 'gemini-3-flash-preview', [int]$MaxTurns = 25, [int]$MaxActions = 8,
         [string[]]$Conversation = @(), [scriptblock]$Planner, [scriptblock]$Confirm, [scriptblock]$Snapshot,
         [scriptblock]$GateContext, [scriptblock]$Perform, [scriptblock]$OnEvent = { param($k, $t) },
         [int]$SettleMs = 700, [int]$RetryDelayMs = 1000)
@@ -652,7 +652,7 @@ function Start-Kestrel {
     Chat with Kestrel in the terminal. Type a task or a question. Commands: /key /model NAME /speak /quit.
     Ctrl-C stops a running task at once and leaves the chat; run Start-Kestrel again to go on.
     #>
-    param([string]$Model = 'gemini-3.8-flash', [int]$MaxSteps = 25, [switch]$Speak)
+    param([string]$Model = 'gemini-3-flash-preview', [int]$MaxSteps = 25, [switch]$Speak)
     $conversation = @()
     $speakOn = [bool]$Speak
     Write-Host 'Kestrel (PowerShell) · type a task or question · /key /model NAME /speak /quit · Ctrl-C stops a task' -ForegroundColor Cyan
