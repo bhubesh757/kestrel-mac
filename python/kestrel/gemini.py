@@ -10,7 +10,7 @@ import urllib.request
 from typing import Iterator
 
 BASE = "https://generativelanguage.googleapis.com/v1beta"
-DEFAULT_MODEL = "gemini-2.5-flash"
+DEFAULT_MODEL = "gemini-3.8-flash"
 _MODEL_RE = re.compile(r"[A-Za-z0-9._-]{1,100}")
 _KEY_RE = re.compile(r"AIza[0-9A-Za-z_\-]{20,}")
 

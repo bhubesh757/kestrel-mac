@@ -180,7 +180,7 @@ class ClientTests(unittest.TestCase):
 
     def test_transcribe(self):
         reply = {"candidates": [{"content": {"parts": [{"text": "plan", "thought": True}, {"text": " open notes \n"}]}}]}
-        with FakeServer({"/v1beta/models/gemini-2.5-flash:generateContent": (200, json.dumps(reply).encode(),
+        with FakeServer({f"/v1beta/models/{gemini.DEFAULT_MODEL}:generateContent": (200, json.dumps(reply).encode(),
                                                                              "application/json")}) as srv:
             text = GeminiClient(KEY).transcribe(b"RIFFwav", "Tamil")
         self.assertEqual(text, "open notes")

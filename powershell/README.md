@@ -64,7 +64,7 @@ PowerShell has no screen, mouse or speech APIs on macOS, so this version calls b
    ```
 8. Other commands at the `You:` prompt: `/model gemini-2.5-pro` to switch model, `/speak` to read replies aloud with `say`, `/quit` to leave.
 
-Optional: `Start-Kestrel -MaxSteps 40 -Speak -Model gemini-2.5-flash`.
+Optional: `Start-Kestrel -MaxSteps 40 -Speak -Model gemini-3.8-flash`.
 
 ## Run the tests
 

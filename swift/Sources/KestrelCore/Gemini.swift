@@ -33,7 +33,7 @@ public enum GeminiError: Error, LocalizedError, Equatable {
 /// Builds and reads Gemini REST (generativelanguage.googleapis.com v1beta) payloads. No networking here.
 public enum GeminiAPI {
     public static let base = "https://generativelanguage.googleapis.com/v1beta"
-    public static let defaultModel = "gemini-2.5-flash"
+    public static let defaultModel = "gemini-3.8-flash"
 
     public static func isValidModel(_ name: String) -> Bool {
         !name.isEmpty && name.count <= 100 && name.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "-._".contains($0)) }

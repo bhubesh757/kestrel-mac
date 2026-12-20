@@ -28,7 +28,7 @@ A menu-bar + chat-window app that does tasks on your Mac from your voice or type
    open build/Kestrel.app
    ```
    A chat window opens and a bird icon appears in the menu bar. The **Set up Kestrel** sheet shows.
-5. In the sheet, paste your Gemini key, press **Save**, then **Check key and list models** (expect "The key works. N models available"). Pick a model if you want a newer one than `gemini-2.5-flash`.
+5. In the sheet, paste your Gemini key, press **Save**, then **Check key and list models** (expect "The key works. N models available"). Pick a model if you want a different one than `gemini-3.8-flash`.
 6. Press **Allow** next to each permission. macOS opens System Settings › Privacy & Security; turn Kestrel on for **Accessibility** and **Screen Recording** (Microphone and Speech Recognition are for voice).
 7. Quit Kestrel (⌘Q) and open it again (`open build/Kestrel.app`). Screen Recording only takes effect after a restart. All four rows should show green ticks.
 8. Try it: type "Open Notes and make a note called Groceries with milk and eggs" and press ⌘Return. The window steps aside, a small panel with a **Stop** button shows bottom-right, and Kestrel works. Hold **⌃⌥Space**, speak, and release to give a task by voice.
