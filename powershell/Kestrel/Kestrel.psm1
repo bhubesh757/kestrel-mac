@@ -289,7 +289,7 @@ function Get-KestrelRiskyName($Element) {
     if (Test-KestrelTextInput $Element) { return $null }
     if ($name -notmatch $script:RiskWords) { return $null }
     if ($name.Length -gt 60) { $name = $name.Substring(0, 60) + '…' }
-    return "“$name” can send, delete, pay, sign in or change settings."
+    return "$([char]0x201C)$name$([char]0x201D) can send, delete, pay, sign in or change settings."
 }
 
 function Test-KestrelGate {
