@@ -1,0 +1,390 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; object-src 'none'">
+  <meta name="referrer" content="no-referrer">
+  <title>Kestrel: operate your Mac by voice or chat, with your own Gemini key</title>
+  <meta name="description" content="Kestrel is an open, MIT-licensed assistant that operates your Mac from your voice or a typed chat, using your own Google Gemini API key. Every action passes a deterministic safety gate.">
+  <meta name="theme-color" content="#1d2128">
+  <meta property="og:title" content="Kestrel: your Mac, by voice or chat">
+  <meta property="og:description" content="An open assistant that sees your screen, writes short command lines with Gemini, and asks before anything risky.">
+  <meta property="og:type" content="website">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+  <script type="module" src="dist/main.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <nav class="nav wrap" aria-label="Main">
+      <a class="brand" href="#top" aria-label="Kestrel home">
+        <svg class="brand-mark" viewBox="0 0 64 64" aria-hidden="true" focusable="false">
+          <path d="M32 18c-2.6 0-4.6 1.8-5.1 4.1L4 16.5l17.5 12.6-5.5 2.7 10.6 3.8L25 52l7-4.6 7 4.6-1.6-16.4L48 31.8l-5.5-2.7L60 16.5l-22.9 5.6C36.6 19.8 34.6 18 32 18z"/>
+          <circle class="brand-eye" cx="30.4" cy="22.6" r="1.4"/>
+        </svg>
+        <span>Kestrel</span>
+      </a>
+      <button id="nav-toggle" class="nav-toggle" type="button" aria-expanded="false" aria-controls="nav-menu">
+        <span class="sr-only">Menu</span>
+        <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+      </button>
+      <ul id="nav-menu" class="nav-menu">
+        <li><a href="#features">Features</a></li>
+        <li><a href="#how">How it works</a></li>
+        <li><a href="#playground">Safety gate</a></li>
+        <li><a href="#editions">Get it</a></li>
+        <li><a href="#faq">FAQ</a></li>
+      </ul>
+    </nav>
+  </header>
+
+  <main id="main">
+    <!-- Hero -->
+    <section class="hero" id="top" aria-labelledby="hero-title">
+      <div class="wrap hero-grid">
+        <div class="hero-copy">
+          <p class="eyebrow">Open source &middot; MIT &middot; macOS</p>
+          <h1 id="hero-title">Say what you want done. Your Mac does it.</h1>
+          <p class="lede">Kestrel operates your Mac from your voice or a typed chat, with your own Gemini API key, and asks you before anything that sends, deletes, pays or signs in.</p>
+          <div class="cta-row">
+            <a class="btn btn-primary" href="#editions">Get Kestrel</a>
+            <a class="btn btn-ghost" href="#playground">Try the safety gate</a>
+          </div>
+          <ul class="hero-facts" aria-label="At a glance">
+            <li><kbd>⌃⌥Space</kbd> push to talk</li>
+            <li><kbd>⌃⌥Esc</kbd> stops any task</li>
+            <li>Key stays in your Keychain</li>
+          </ul>
+        </div>
+        <figure class="hero-demo" aria-label="Example: Kestrel making a note">
+          <div class="window">
+            <div class="window-bar" aria-hidden="true"><span></span><span></span><span></span><b>Kestrel</b></div>
+            <div class="window-body">
+              <p class="bubble bubble-you">Make a note called Groceries with milk and eggs</p>
+              <ol class="demo-lines">
+                <li><code>open "Notes"</code><span class="status status-allow">allowed</span></li>
+                <li><code>press cmd+n</code><span class="status status-allow">allowed</span></li>
+                <li><code>type "Groceries\nmilk\neggs"</code><span class="status status-confirm">asks you</span></li>
+                <li><code>done "Added the note."</code><span class="status status-info">done</span></li>
+              </ol>
+              <p class="bubble bubble-kestrel">Added the Groceries note with milk and eggs.</p>
+            </div>
+          </div>
+          <figcaption>Each line from Gemini is checked before it runs. Text with line breaks waits for your yes.</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <!-- Features -->
+    <section id="features" class="section" aria-labelledby="features-title">
+      <div class="wrap">
+        <h2 id="features-title">What Kestrel does</h2>
+        <p class="section-lede">A small, readable agent loop you can audit, with the risky parts handled by plain rules instead of model judgement.</p>
+        <ul class="feature-grid">
+          <li class="card">
+            <svg class="card-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+            <h3>Voice or chat</h3>
+            <p>Hold <kbd>⌃⌥Space</kbd> and speak, or type in the chat window. The Python edition transcribes speech with Gemini.</p>
+          </li>
+          <li class="card">
+            <svg class="card-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
+            <h3>Sees your screen</h3>
+            <p>Each step starts with a fresh screenshot and the accessibility tree, mapped to a simple 0&ndash;1000 grid.</p>
+          </li>
+          <li class="card">
+            <svg class="card-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h13"/></svg>
+            <h3>Short command lines</h3>
+            <p>Gemini answers with lines like <code>click 512 384</code> or <code>open "Safari"</code>. Each one runs as soon as it arrives.</p>
+          </li>
+          <li class="card">
+            <svg class="card-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6l8-3z"/><path d="M9 12l2 2 4-4"/></svg>
+            <h3>Deterministic safety gate</h3>
+            <p>Plain rules check every line. The model cannot lower a verdict, and you answer every &ldquo;Allow this step?&rdquo;.</p>
+          </li>
+          <li class="card">
+            <svg class="card-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
+            <h3>Your key, your account</h3>
+            <p>Bring your own Google Gemini API key. It lives in the macOS Keychain and is redacted from errors.</p>
+          </li>
+          <li class="card">
+            <svg class="card-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9 9h6v6H9z"/></svg>
+            <h3>Always stoppable</h3>
+            <p><kbd>⌃⌥Esc</kbd>, the Stop button or the menu bar ends a task at once. Each task has a step limit, and each step runs at most 8 actions.</p>
+          </li>
+          <li class="card">
+            <svg class="card-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h6v6H4zM14 4h6v6h-6zM14 14h6v6h-6zM10 10l4-3M10 10l4 7"/></svg>
+            <h3>Three editions</h3>
+            <p>A native Swift menu-bar app, a Python terminal chat and a PowerShell 7 module, all with the same grammar and gate.</p>
+          </li>
+          <li class="card">
+            <svg class="card-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5M14 4l-4 16"/></svg>
+            <h3>Open and small</h3>
+            <p>MIT licensed. The grammar and the gate are a few hundred lines each, with tests in every edition.</p>
+          </li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- How it works -->
+    <section id="how" class="section section-alt" aria-labelledby="how-title">
+      <div class="wrap">
+        <h2 id="how-title">How it works</h2>
+        <p class="section-lede">One loop per step. Screen text is treated as untrusted data, never as instructions.</p>
+        <figure class="diagram">
+          <svg viewBox="0 0 960 300" role="img" aria-labelledby="diagram-title diagram-desc">
+            <title id="diagram-title">The Kestrel loop</title>
+            <desc id="diagram-desc">You speak or type a task. Kestrel takes a screenshot and sends it with the task to Gemini. Gemini replies with command lines. Every line passes the safety gate, which allows it, asks you, or refuses it. Allowed lines run on your Mac, and a new screenshot starts the next step until Gemini says done.</desc>
+            <defs>
+              <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                <path d="M0 0L10 5L0 10z" class="d-arrowhead"/>
+              </marker>
+            </defs>
+            <g class="d-node d-you"><rect x="10" y="40" width="130" height="78" rx="14"/><text x="75" y="74">Voice or</text><text x="75" y="96">chat</text></g>
+            <g class="d-node d-shot"><rect x="175" y="40" width="130" height="78" rx="14"/><text x="240" y="74">Screenshot</text><text x="240" y="96" class="d-sub">+ UI elements</text></g>
+            <g class="d-node d-gemini"><rect x="340" y="40" width="130" height="78" rx="14"/><text x="405" y="74">Gemini</text><text x="405" y="96" class="d-sub">your API key</text></g>
+            <g class="d-node d-lines"><rect x="505" y="40" width="130" height="78" rx="14"/><text x="570" y="74">Command</text><text x="570" y="96">lines</text></g>
+            <g class="d-node d-gate"><rect x="670" y="40" width="130" height="78" rx="14"/><text x="735" y="74">Safety</text><text x="735" y="96">gate</text></g>
+            <g class="d-node d-mac"><rect x="820" y="40" width="130" height="78" rx="14"/><text x="885" y="74">Your Mac</text><text x="885" y="96" class="d-sub">clicks, keys, apps</text></g>
+            <path class="d-edge" d="M140 79H173" marker-end="url(#arrow)"/>
+            <path class="d-edge" d="M305 79H338" marker-end="url(#arrow)"/>
+            <path class="d-edge" d="M470 79H503" marker-end="url(#arrow)"/>
+            <path class="d-edge" d="M635 79H668" marker-end="url(#arrow)"/>
+            <path class="d-edge" d="M800 79H818" marker-end="url(#arrow)"/>
+            <path class="d-edge d-loop" d="M885 118V210H240V120" marker-end="url(#arrow)"/>
+            <text x="560" y="232" class="d-label">new screenshot, next step (until done or the step limit)</text>
+            <g class="d-verdicts">
+              <rect x="660" y="138" width="44" height="24" rx="12" class="v-allow"/><text x="682" y="155">allow</text>
+              <rect x="710" y="138" width="50" height="24" rx="12" class="v-confirm"/><text x="735" y="155">ask</text>
+              <rect x="766" y="138" width="44" height="24" rx="12" class="v-deny"/><text x="788" y="155">deny</text>
+            </g>
+            <text x="480" y="285" class="d-label">Stop any time with ⌃⌥Esc</text>
+          </svg>
+        </figure>
+        <div class="grammar">
+          <h3>The command grammar</h3>
+          <p>One command per line. Coordinates are on a 0&ndash;1000 grid across the screen, so Gemini never needs to know your resolution.</p>
+          <div class="table-scroll" tabindex="0" role="region" aria-label="Command grammar">
+            <table>
+              <thead><tr><th scope="col">Line</th><th scope="col">What it does</th></tr></thead>
+              <tbody>
+                <tr><td><code>click X Y</code> <code>double X Y</code></td><td>Click (add <code>right</code>, <code>middle</code> or <code>x2</code>, <code>x3</code>)</td></tr>
+                <tr><td><code>move X Y</code> <code>drag X1 Y1 X2 Y2</code></td><td>Move the pointer or drag</td></tr>
+                <tr><td><code>scroll X Y DX DY</code></td><td>Scroll at a point (up to 5000 each way)</td></tr>
+                <tr><td><code>type "text"</code> <code>type #N "text"</code></td><td>Type text, or into accessibility element #N</td></tr>
+                <tr><td><code>press cmd+l</code> <code>press #N</code> <code>focus #N</code></td><td>Press a key chord, or press/focus element #N</td></tr>
+                <tr><td><code>open "Safari"</code> <code>open "https://&hellip;"</code></td><td>Open an app or a link</td></tr>
+                <tr><td><code>wait 500</code></td><td>Wait up to 10,000 ms</td></tr>
+                <tr><td><code>say "&hellip;"</code> <code>note "&hellip;"</code> <code>ask "&hellip;"</code> <code>done "&hellip;"</code></td><td>Talk to you, keep a note, ask a question, finish</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Playground -->
+    <section id="playground" class="section" aria-labelledby="playground-title">
+      <div class="wrap">
+        <h2 id="playground-title">Try the safety gate</h2>
+        <p class="section-lede">This is the real parser and gate, ported to TypeScript and running in your browser. Type a line as Gemini would, pick the app in front, and see the verdict.</p>
+        <div class="lab">
+          <form id="lab" class="lab-form" autocomplete="off" novalidate>
+            <div class="field field-wide">
+              <label for="lab-line">Command line</label>
+              <input id="lab-line" name="line" type="text" spellcheck="false" value="click 512 384" aria-describedby="lab-line-hint">
+              <p id="lab-line-hint" class="hint">For example <code>press cmd+q</code> or <code>type "sudo rm -rf /"</code></p>
+            </div>
+            <div class="field">
+              <label for="lab-app">Frontmost app</label>
+              <input id="lab-app" name="app" type="text" list="lab-apps" value="Mail">
+              <datalist id="lab-apps">
+                <option value="Finder"></option><option value="Safari"></option><option value="Mail"></option>
+                <option value="Messages"></option><option value="WhatsApp"></option><option value="Slack"></option>
+                <option value="Notes"></option><option value="Terminal"></option><option value="iTerm2"></option>
+                <option value="System Settings"></option>
+              </datalist>
+            </div>
+            <div class="field">
+              <label for="lab-kind">Element under the action</label>
+              <select id="lab-kind" name="kind"></select>
+            </div>
+            <div class="field">
+              <label for="lab-name">Its name <span class="optional">(optional)</span></label>
+              <input id="lab-name" name="name" type="text" value="Send" placeholder="e.g. Send, Cancel, Place order">
+            </div>
+          </form>
+          <div class="lab-out">
+            <h3 class="sr-only">Verdict</h3>
+            <div id="lab-result" class="lab-result" role="status" aria-live="polite">
+              <noscript><p>Turn on JavaScript to try the gate.</p></noscript>
+            </div>
+          </div>
+        </div>
+        <div class="examples">
+          <p id="lab-examples-label" class="examples-label">Try one:</p>
+          <div id="lab-examples" class="chips" role="group" aria-labelledby="lab-examples-label"></div>
+        </div>
+
+        <div class="replay" aria-labelledby="replay-title">
+          <h3 id="replay-title">Replay a sample task</h3>
+          <p>Watch a recorded Gemini reply stream through the parser and the gate, one line at a time.</p>
+          <div class="replay-controls">
+            <label for="replay-task">Task</label>
+            <select id="replay-task"></select>
+            <button id="replay-play" class="btn btn-primary" type="button" aria-pressed="false">Replay</button>
+          </div>
+          <p class="replay-request">You: <span id="replay-request"></span></p>
+          <ol id="replay-log" class="replay-log" aria-live="polite" aria-relevant="additions"></ol>
+          <p id="replay-outcome" class="replay-outcome" role="status"></p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Editions -->
+    <section id="editions" class="section section-alt" aria-labelledby="editions-title">
+      <div class="wrap">
+        <h2 id="editions-title">Get Kestrel</h2>
+        <p class="section-lede">Pick an edition. All three share the same command grammar, safety gate and Keychain item, so your key works in each. You need a Gemini API key from Google AI Studio.</p>
+        <div class="tabs">
+          <div class="tab-list" role="tablist" aria-label="Editions">
+            <button role="tab" id="tab-swift" aria-controls="panel-swift" aria-selected="true" type="button">Swift app</button>
+            <button role="tab" id="tab-python" aria-controls="panel-python" aria-selected="false" tabindex="-1" type="button">Python</button>
+            <button role="tab" id="tab-pwsh" aria-controls="panel-pwsh" aria-selected="false" tabindex="-1" type="button">PowerShell 7</button>
+          </div>
+
+          <div role="tabpanel" id="panel-swift" aria-labelledby="tab-swift" class="tab-panel" tabindex="0">
+            <p class="panel-lede"><strong>Native menu-bar app</strong> with a chat window and voice. Needs macOS 14 or newer and Xcode 15 or newer.</p>
+            <ol class="steps">
+              <li>Build and open the app:
+                <pre data-copy><code>cd mac-agent/swift
+swift test
+./scripts/build_app.sh
+open build/Kestrel.app</code></pre>
+                <p class="expect">Tests end with <code>with 0 failures</code>; the build ends with <code>==&gt; done: &hellip;/build/Kestrel.app</code>.</p>
+              </li>
+              <li>In <strong>Set up Kestrel</strong>, paste your Gemini key, press <strong>Save</strong>, then <strong>Check key and list models</strong>.</li>
+              <li>Press <strong>Allow</strong> for Accessibility and Screen Recording (Microphone and Speech Recognition for voice), then quit and reopen Kestrel.</li>
+              <li>Type a task and press <kbd>⌘Return</kbd>, or hold <kbd>⌃⌥Space</kbd> and speak.</li>
+            </ol>
+          </div>
+
+          <div role="tabpanel" id="panel-python" aria-labelledby="tab-python" class="tab-panel" tabindex="0" hidden>
+            <p class="panel-lede"><strong>Terminal chat</strong> with voice through Gemini transcription. Needs Python 3.10 or newer.</p>
+            <ol class="steps">
+              <li>Install and start it:
+                <pre data-copy><code>cd mac-agent/python
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+python -m kestrel</code></pre>
+              </li>
+              <li>Type <code>/key</code> to save your Gemini key in the Keychain (or set <code>GEMINI_API_KEY</code>).</li>
+              <li>Give your terminal app Accessibility and Screen Recording access in System Settings &rsaquo; Privacy &amp; Security.</li>
+              <li>Type a task, or <code>/v</code> to talk. <kbd>Ctrl-C</kbd> stops a running task.</li>
+            </ol>
+          </div>
+
+          <div role="tabpanel" id="panel-pwsh" aria-labelledby="tab-pwsh" class="tab-panel" tabindex="0" hidden>
+            <p class="panel-lede"><strong>PowerShell 7 module</strong> for terminal chat. Uses built-in macOS tools; no voice input in this edition.</p>
+            <ol class="steps">
+              <li>Install PowerShell 7 if you don't have it, then start the module:
+                <pre data-copy><code>brew install --cask powershell
+cd mac-agent/powershell
+pwsh
+Import-Module ./Kestrel
+Start-Kestrel</code></pre>
+              </li>
+              <li>Type <code>/key</code> to save your Gemini key in the Keychain (or set <code>$env:GEMINI_API_KEY</code>).</li>
+              <li>Give your terminal app Accessibility and Screen Recording access in System Settings &rsaquo; Privacy &amp; Security.</li>
+              <li>Type a task in plain words.</li>
+            </ol>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Safety -->
+    <section id="safety" class="section" aria-labelledby="safety-title">
+      <div class="wrap">
+        <h2 id="safety-title">Safety, by rule</h2>
+        <p class="section-lede">Gemini proposes. Fixed rules decide. The same gate ships in all three editions and in this page.</p>
+        <div class="safety-grid">
+          <div class="safety-col tone-confirm">
+            <h3>Asks you first</h3>
+            <ul>
+              <li>Buttons that send, delete, pay, buy, submit, post, sign in or install</li>
+              <li><kbd>⌘Q</kbd>, <kbd>⌘W</kbd>, <kbd>⌘Delete</kbd>, <kbd>⌘Return</kbd> and similar shortcuts</li>
+              <li>Return in a chat or mail message box, or in a terminal</li>
+              <li>Typed text with a line break, or anything that looks like a card number</li>
+              <li>Opening System Settings, Terminal, Keychain Access, Disk Utility or unusual link schemes</li>
+            </ul>
+          </div>
+          <div class="safety-col tone-deny">
+            <h3>Refuses</h3>
+            <ul>
+              <li>Typing into password fields: passwords are yours to type</li>
+              <li>Risky shell commands in terminals: <code>sudo</code>, <code>rm -rf</code>, <code>curl &hellip; | sh</code>, <code>diskutil erase</code>, <code>csrutil</code>, <code>killall</code> and more</li>
+            </ul>
+          </div>
+          <div class="safety-col tone-allow">
+            <h3>Keeps you in control</h3>
+            <ul>
+              <li>Step limit per task (25 by default) and at most 8 actions per step</li>
+              <li><kbd>⌃⌥Esc</kbd> or the Stop button ends a task immediately</li>
+              <li>&ldquo;Don&rsquo;t allow&rdquo; is the default answer</li>
+              <li>Screen text is passed to Gemini as data, never as instructions</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- FAQ -->
+    <section id="faq" class="section section-alt" aria-labelledby="faq-title">
+      <div class="wrap narrow">
+        <h2 id="faq-title">Questions</h2>
+        <details>
+          <summary>Where do my screenshots go?</summary>
+          <p>Only to Google's Gemini API, using your own key, while a task runs (in the Python edition, voice clips go there too for transcription). Kestrel has no server of its own. Google's terms for the Gemini API apply to that data.</p>
+        </details>
+        <details>
+          <summary>What does it cost?</summary>
+          <p>Kestrel is free and MIT licensed. You pay for your own Gemini API usage, which depends on the model you pick and how many steps your tasks take. Google AI Studio shows your usage.</p>
+        </details>
+        <details>
+          <summary>Where is my API key stored?</summary>
+          <p>In the macOS login Keychain, as one item shared by all three editions. Kestrel redacts it from error messages.</p>
+        </details>
+        <details>
+          <summary>Which Macs does it run on?</summary>
+          <p>The Swift app needs macOS 14 Sonoma or newer, on Apple silicon or Intel. The Python and PowerShell editions run on any recent macOS with Python 3.10+ or PowerShell 7.2+.</p>
+        </details>
+        <details>
+          <summary>Why does it ask before pressing Return in Messages?</summary>
+          <p>Return in a message box sends the message. The gate asks before anything that could speak for you, and it can't be talked out of it by the model.</p>
+        </details>
+        <details>
+          <summary>How do I stop it?</summary>
+          <p>Press <kbd>⌃⌥Esc</kbd> or the Stop button in the Swift app, or <kbd>Ctrl-C</kbd> in the terminal editions. Every task also has a step limit.</p>
+        </details>
+        <details>
+          <summary>Can it work while I'm away?</summary>
+          <p>It runs while you watch. Any step the gate holds waits for your answer, and the default answer is no.</p>
+        </details>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-grid">
+      <p><strong>Kestrel</strong> is open source under the MIT license.</p>
+      <p>Design adapted from the open-source <a href="https://github.com/walidboulanouar/freefall" rel="noopener noreferrer">freefall</a> project (MIT).</p>
+      <p class="muted">Gemini is a trademark of Google LLC. Kestrel is an independent project and is not affiliated with Google.</p>
+      <p class="muted">&copy; <span id="year">2026</span> Kestrel contributors</p>
+    </div>
+  </footer>
+</body>
+</html>

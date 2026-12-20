@@ -1,0 +1,54 @@
+# Kestrel for Mac (Swift, native app)
+
+A menu-bar + chat-window app that does tasks on your Mac from your voice or typed chat, using your Gemini API key. Design follows freefall (MIT): the model writes one command per line, each line runs as soon as it arrives, every action passes a safety gate, then a fresh screenshot starts the next step.
+
+## Needs
+- macOS 14 Sonoma or newer, Apple Silicon or Intel
+- Xcode 15 or newer (from the App Store), opened once so it finishes installing
+- A Gemini API key from Google AI Studio
+
+## Build and run (about 3 minutes)
+
+1. Unzip and open Terminal in this folder:
+   ```bash
+   cd ~/Downloads/mac-agent/swift
+   ```
+2. Run the core tests (command grammar, safety gate, context builder, Gemini parsing, harness loop):
+   ```bash
+   swift test
+   ```
+   Expect: `Executed 60 tests, with 0 failures`.
+3. Build the app bundle:
+   ```bash
+   ./scripts/build_app.sh
+   ```
+   Expect the last line: `==> done: .../swift/build/Kestrel.app`.
+4. Open it:
+   ```bash
+   open build/Kestrel.app
+   ```
+   A chat window opens and a bird icon appears in the menu bar. The **Set up Kestrel** sheet shows.
+5. In the sheet, paste your Gemini key, press **Save**, then **Check key and list models** (expect "The key works. N models available"). Pick a model if you want a newer one than `gemini-2.5-flash`.
+6. Press **Allow** next to each permission. macOS opens System Settings › Privacy & Security; turn Kestrel on for **Accessibility** and **Screen Recording** (Microphone and Speech Recognition are for voice).
+7. Quit Kestrel (⌘Q) and open it again (`open build/Kestrel.app`). Screen Recording only takes effect after a restart. All four rows should show green ticks.
+8. Try it: type "Open Notes and make a note called Groceries with milk and eggs" and press ⌘Return. The window steps aside, a small panel with a **Stop** button shows bottom-right, and Kestrel works. Hold **⌃⌥Space**, speak, and release to give a task by voice.
+
+## To edit in Xcode
+`open Package.swift` opens the project in Xcode. Edit there, but build the runnable app with `./scripts/build_app.sh`: running the bare binary from Xcode has no Info.plist, so voice stays off.
+
+## Safety
+- Always asks (an alert with **Don't allow** as the default) before: buttons named Send, Delete, Pay, Buy, Submit, Post, Sign in, Install and similar; ⌘Q, ⌘W, ⌘Delete, ⌘Return; Return in chat apps; typed text with a line break; anything that looks like a card number; opening System Settings, Terminal, Keychain Access or Disk Utility; unusual link schemes.
+- Never types into password fields, and refuses risky shell commands (`sudo`, `rm -rf`, `curl | sh`, `diskutil erase` and more) in terminals.
+- Step limit per task (default 25, in Settings), at most 8 actions per step.
+- Stop anytime: **⌃⌥Esc**, the panel's **Stop** button, or the menu bar.
+- Screen and accessibility text is treated as untrusted data in the prompt.
+- Your key is kept only in the login Keychain and redacted from error messages.
+
+## Layout
+- `Sources/KestrelCore` — platform-neutral logic: `Commands.swift` (grammar), `SafetyGate.swift`, `Prompt.swift` (system prompt, per-step context, line splitter), `Gemini.swift` (REST payloads, SSE parsing), `Agent.swift` (harness loop).
+- `Sources/Kestrel` — the app: SwiftUI views, `MacDesktop.swift` (ScreenCaptureKit + Accessibility), `Input.swift` (CGEvent mouse/keys, app opener), `Voice.swift` (Speech framework, hotkeys), `Permissions.swift`, `Keychain.swift`, `GeminiClient.swift`.
+
+## Known limits
+- Main display only. Kestrel's own windows are left out of screenshots.
+- With ad-hoc signing (no Apple Development certificate), macOS may ask for Accessibility again after each rebuild: remove the old Kestrel entry and add it again.
+- If ⌃⌥Space is already used by another app, use the mic button in the chat window.

@@ -1,0 +1,94 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  swift:
+    name: Swift (build, XCTest, app bundle)
+    runs-on: macos-14
+    defaults:
+      run:
+        working-directory: swift
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+      - name: Build
+        run: swift build
+      - name: Test
+        run: swift test
+      - name: Build Kestrel.app (ad-hoc signed on CI)
+        run: bash ./scripts/build_app.sh
+      - name: Check the bundle
+        run: |
+          test -x build/Kestrel.app/Contents/MacOS/Kestrel
+          plutil -lint build/Kestrel.app/Contents/Info.plist
+          codesign --verify --verbose=1 build/Kestrel.app
+
+  python:
+    name: Python (unittest)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: python
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      # The core tests need no third-party packages (the macOS-only ones in requirements.txt are not installed).
+      - name: Test
+        run: python -m unittest discover -s tests -t . -v
+
+  web:
+    name: Web (TypeScript build and node tests)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install TypeScript
+        run: npm install -g typescript@5
+      - name: Install dependencies (if any)
+        run: |
+          if [ -f package-lock.json ]; then npm ci
+          elif grep -q '"dependencies"\|"devDependencies"' package.json; then npm install
+          else echo "no dependencies"; fi
+      - name: Test
+        run: npm test
+
+  powershell:
+    name: PowerShell (Pester)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Pester 5
+        shell: pwsh
+        run: |
+          $PSVersionTable.PSVersion
+          Install-Module Pester -MinimumVersion 5.5.0 -Force -Scope CurrentUser -SkipPublisherCheck
+      - name: Import the module (no macOS tools may run)
+        shell: pwsh
+        run: |
+          Import-Module ./powershell/Kestrel/Kestrel.psm1 -Force
+          Get-Command -Module Kestrel | Format-Table -AutoSize
+      - name: Test
+        shell: pwsh
+        run: |
+          Import-Module Pester -MinimumVersion 5.5.0
+          Invoke-Pester ./powershell/Kestrel.Tests.ps1 -CI

@@ -1,0 +1,309 @@
+import AppKit
+import Foundation
+import KestrelCore
+import SwiftUI
+
+struct ChatMessage: Identifiable, Equatable {
+    enum Kind { case user, assistant, action, notice, error }
+    let id = UUID()
+    let kind: Kind
+    let text: String
+}
+
+/// App-wide state: chat log, settings, the running agent, voice and the stop controls.
+@MainActor
+final class AppState: ObservableObject {
+    @Published var messages: [ChatMessage] = []
+    @Published var draft = ""
+    @Published var status = "Ready"
+    @Published private(set) var isRunning = false
+    @Published private(set) var hasKey = false
+    @Published var showSetup = false
+
+    @Published var model: String { didSet { defaults.set(model, forKey: "model") } }
+    @Published var maxSteps: Int { didSet { defaults.set(maxSteps, forKey: "maxSteps") } }
+    @Published var speakReplies: Bool { didSet { defaults.set(speakReplies, forKey: "speakReplies") } }
+    @Published var speechLocale: String { didSet { defaults.set(speechLocale, forKey: "speechLocale") } }
+
+    let permissions = Permissions()
+    let speech = SpeechInput()
+    weak var mainWindow: NSWindow?
+
+    private let defaults = UserDefaults.standard
+    private let speaker = Speaker()
+    private let hotkeys = Hotkeys()
+    private let hud = HUDController()
+    private let desktop = MacDesktop()
+    private var agent: Agent?
+    private var runTask: Task<Void, Never>?
+    private var conversation: [String] = []
+    private var lastOtherApp: NSRunningApplication?
+    private var started = false
+    private var activationObserver: NSObjectProtocol?
+
+    init() {
+        let d = UserDefaults.standard
+        model = d.string(forKey: "model") ?? GeminiAPI.defaultModel
+        let steps = d.integer(forKey: "maxSteps")
+        maxSteps = steps == 0 ? 25 : steps
+        speakReplies = d.object(forKey: "speakReplies") as? Bool ?? false
+        speechLocale = d.string(forKey: "speechLocale") ?? Locale.current.identifier
+    }
+
+    func start() {
+        guard !started else { return }
+        started = true
+        hasKey = Keychain.read() != nil
+        permissions.refresh()
+        showSetup = !permissions.allRequiredGranted || !hasKey
+        hotkeys.onTalk = { [weak self] pressed in
+            guard let self else { return }
+            if pressed { self.startListening() } else { Task { await self.stopListeningAndSend() } }
+        }
+        hotkeys.onStop = { [weak self] in self?.stop() }
+        hotkeys.register()
+        activationObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                  app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return }
+            // Capture `self` weakly in the Task itself: a @Sendable closure can't use the outer captured var.
+            Task { @MainActor [weak self] in self?.lastOtherApp = app }
+        }
+        if let front = NSWorkspace.shared.frontmostApplication,
+           front.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+            lastOtherApp = front
+        }
+    }
+
+    // MARK: Key
+
+    func saveKey(_ key: String) -> Bool {
+        let ok = Keychain.save(key)
+        hasKey = Keychain.read() != nil
+        return ok
+    }
+
+    func removeKey() {
+        Keychain.delete()
+        hasKey = false
+    }
+
+    // MARK: Running
+
+    func sendDraft() {
+        let text = draft
+        draft = ""
+        send(text)
+    }
+
+    func send(_ raw: String) {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, !isRunning else { return }
+        guard let key = Keychain.read(), !key.isEmpty else {
+            messages.append(ChatMessage(kind: .error, text: "Add your Gemini API key in Settings (⌘,) first."))
+            showSetup = true
+            return
+        }
+        permissions.refresh()
+        guard permissions.allRequiredGranted else {
+            messages.append(ChatMessage(kind: .error, text: "Allow Accessibility and Screen Recording first. Then quit and reopen Kestrel."))
+            showSetup = true
+            return
+        }
+        messages.append(ChatMessage(kind: .user, text: text))
+        let config = AgentConfig(maxTurns: maxSteps, languageHint: languageName(speechLocale))
+        let agent = Agent(model: GeminiClient(model: model, apiKey: key), desktop: desktop,
+                          confirmer: AlertConfirmer(state: self), observer: UIObserver(state: self), config: config)
+        self.agent = agent
+        isRunning = true
+        status = "Starting"
+        enterRunMode()
+        let history = conversation
+        runTask = Task { [weak self] in
+            let outcome = await agent.run(task: text, conversation: history)
+            self?.finish(outcome, task: text)
+        }
+    }
+
+    func stop() {
+        guard isRunning else { return }
+        status = "Stopping"
+        agent?.stop()
+        runTask?.cancel()
+        speaker.stop()
+    }
+
+    private func finish(_ outcome: AgentOutcome, task: String) {
+        isRunning = false
+        agent = nil
+        runTask = nil
+        conversation.append("User: \(task)")
+        switch outcome {
+        case .done(let summary):
+            if !summary.isEmpty, messages.last?.text != summary {
+                messages.append(ChatMessage(kind: .assistant, text: summary))
+            }
+            conversation.append("Kestrel: \(summary.isEmpty ? "done" : summary)")
+            status = "Done"
+        case .asked(let question):
+            messages.append(ChatMessage(kind: .assistant, text: question))
+            if speakReplies { speaker.speak(question, localeID: speechLocale) }
+            conversation.append("Kestrel asked: \(question)")
+            status = "Waiting for your answer"
+        case .stopped(let why):
+            messages.append(ChatMessage(kind: .notice, text: why))
+            conversation.append("Kestrel: stopped (\(why))")
+            status = "Stopped"
+        case .failed(let why):
+            messages.append(ChatMessage(kind: .error, text: why))
+            conversation.append("Kestrel: failed (\(why))")
+            status = "Error"
+        case .outOfSteps(let n):
+            messages.append(ChatMessage(kind: .notice, text: "I stopped after \(n) steps without finishing. Tell me how to continue, or raise the step limit in Settings."))
+            conversation.append("Kestrel: ran out of steps")
+            status = "Out of steps"
+        }
+        if conversation.count > 16 { conversation.removeFirst(conversation.count - 16) }
+        exitRunMode()
+    }
+
+    func handle(_ event: AgentEvent) {
+        switch event {
+        case .status(let s):
+            status = s
+            hud.status = s
+        case .action(let a):
+            messages.append(ChatMessage(kind: .action, text: a))
+            hud.status = a
+        case .say(let t):
+            messages.append(ChatMessage(kind: .assistant, text: t))
+            if speakReplies { speaker.speak(t, localeID: speechLocale) }
+        case .notice(let n):
+            messages.append(ChatMessage(kind: .notice, text: n))
+        }
+    }
+
+    /// The chat window steps aside so clicks and keys reach the app the user was using.
+    private func enterRunMode() {
+        mainWindow?.orderOut(nil)
+        if let app = lastOtherApp, !app.isTerminated { app.activate() }
+        hud.show(state: self)
+    }
+
+    private func exitRunMode() {
+        hud.hide()
+        mainWindow?.makeKeyAndOrderFront(nil)
+        NSApp.activate()
+    }
+
+    // MARK: Confirmation
+
+    func askPermission(action: String, reason: String) async -> Bool {
+        let previous = NSWorkspace.shared.frontmostApplication
+        hud.status = "Waiting for your OK"
+        NSApp.activate()
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Allow this step?"
+        alert.informativeText = "\(action)\n\n\(reason)"
+        // "Don't allow" is first, so Return or Esc never approves by accident.
+        alert.addButton(withTitle: "Don't allow")
+        alert.addButton(withTitle: "Allow once")
+        let ok = alert.runModal() == .alertSecondButtonReturn
+        if let previous, previous.processIdentifier != ProcessInfo.processInfo.processIdentifier, !previous.isTerminated {
+            previous.activate()
+            try? await Task.sleep(nanoseconds: 250_000_000)
+        }
+        messages.append(ChatMessage(kind: .notice, text: ok ? "You allowed: \(action)" : "You declined: \(action)"))
+        return ok
+    }
+
+    // MARK: Voice
+
+    func startListening() {
+        guard !isRunning else { return }
+        if let err = speech.start(localeID: speechLocale) {
+            messages.append(ChatMessage(kind: .error, text: err))
+            showSetup = true
+        } else {
+            status = "Listening… release ⌃⌥Space to send"
+        }
+    }
+
+    func stopListeningAndSend() async {
+        guard speech.isListening else { return }
+        let text = await speech.stop()
+        status = "Ready"
+        if text.isEmpty {
+            messages.append(ChatMessage(kind: .notice, text: "I didn't catch anything."))
+        } else {
+            send(text)
+        }
+    }
+
+    func toggleListening() {
+        if speech.isListening {
+            Task { await stopListeningAndSend() }
+        } else {
+            startListening()
+        }
+    }
+
+    private func languageName(_ localeID: String) -> String? {
+        let code = Locale(identifier: localeID).language.languageCode?.identifier ?? ""
+        guard !code.isEmpty, code != "en" else { return nil }
+        return Locale(identifier: "en").localizedString(forLanguageCode: code)
+    }
+}
+
+struct UIObserver: AgentObserver {
+    let state: AppState
+    func agent(_ event: AgentEvent) async {
+        await state.handle(event)
+    }
+}
+
+struct AlertConfirmer: Confirmer {
+    let state: AppState
+    func confirm(action: String, reason: String) async -> Bool {
+        await state.askPermission(action: action, reason: reason)
+    }
+}
+
+/// A small always-on-top panel with the current step and a Stop button while the agent works.
+@MainActor
+final class HUDController: ObservableObject {
+    @Published var status = ""
+    private var panel: NSPanel?
+
+    final class Panel: NSPanel {
+        override var canBecomeKey: Bool { true }
+    }
+
+    func show(state: AppState) {
+        if panel == nil {
+            let p = Panel(contentRect: NSRect(x: 0, y: 0, width: 320, height: 64),
+                          styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+            p.isFloatingPanel = true
+            p.level = .statusBar
+            p.hidesOnDeactivate = false
+            p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+            p.isOpaque = false
+            p.backgroundColor = .clear
+            p.hasShadow = true
+            p.contentView = NSHostingView(rootView: HUDView(hud: self, onStop: { [weak state] in state?.stop() }))
+            panel = p
+        }
+        if let screen = NSScreen.main, let p = panel {
+            let vf = screen.visibleFrame
+            p.setFrameOrigin(NSPoint(x: vf.maxX - p.frame.width - 16, y: vf.minY + 16))
+        }
+        panel?.orderFrontRegardless()
+    }
+
+    func hide() {
+        panel?.orderOut(nil)
+        status = ""
+    }
+}

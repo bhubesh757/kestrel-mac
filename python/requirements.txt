@@ -1,0 +1,6 @@
+pyobjc-framework-Quartz>=10.0
+pyobjc-framework-ApplicationServices>=10.0
+keyring>=24.0
+# voice (optional)
+sounddevice>=0.4
+numpy>=1.26

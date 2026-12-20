@@ -1,0 +1,333 @@
+import AppKit
+import KestrelCore
+import SwiftUI
+
+// MARK: - Chat window
+
+struct ChatView: View {
+    @EnvironmentObject var state: AppState
+    @ObservedObject var speech: SpeechInput
+    @ObservedObject var permissions: Permissions
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            Divider()
+            if !permissions.allRequiredGranted || !state.hasKey {
+                setupBanner
+            }
+            messageList
+            if speech.isListening {
+                Text(speech.transcript.isEmpty ? "Listening…" : speech.transcript)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(Color.accentColor.opacity(0.08))
+            }
+            Divider()
+            composer
+        }
+        .background(WindowGrabber { state.mainWindow = $0 })
+        .sheet(isPresented: $state.showSetup) { SetupSheet(permissions: permissions).environmentObject(state) }
+        .onAppear { state.start() }
+    }
+
+    private var header: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "bird.fill").foregroundStyle(Color.orange)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Kestrel").font(.headline)
+                Text(state.status).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer()
+            Text(state.model).font(.caption.monospaced()).foregroundStyle(.secondary)
+            SettingsLink { Image(systemName: "gearshape") }.buttonStyle(.borderless)
+        }
+        .padding(10)
+    }
+
+    private var setupBanner: some View {
+        HStack {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
+            Text(state.hasKey ? "Kestrel needs a couple of permissions." : "Add your Gemini key and permissions to start.")
+                .font(.callout)
+            Spacer()
+            Button("Set up") { state.showSetup = true }
+        }
+        .padding(8)
+        .background(Color.yellow.opacity(0.12))
+    }
+
+    private var messageList: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 8) {
+                    if state.messages.isEmpty {
+                        EmptyHint().padding(.top, 40)
+                    }
+                    ForEach(state.messages) { MessageRow(message: $0).id($0.id) }
+                }
+                .padding(12)
+            }
+            .onChange(of: state.messages.count) {
+                if let last = state.messages.last { withAnimation { proxy.scrollTo(last.id, anchor: .bottom) } }
+            }
+        }
+    }
+
+    private var composer: some View {
+        HStack(alignment: .bottom, spacing: 8) {
+            TextField("Ask or tell Kestrel what to do…", text: $state.draft, axis: .vertical)
+                .textFieldStyle(.plain)
+                .lineLimit(1...5)
+                .disabled(state.isRunning)
+                .onSubmit { state.sendDraft() }
+                .padding(8)
+                .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .textBackgroundColor)))
+            Button {
+                state.toggleListening()
+            } label: {
+                Image(systemName: speech.isListening ? "mic.fill" : "mic")
+                    .foregroundStyle(speech.isListening ? Color.red : Color.primary)
+            }
+            .buttonStyle(.borderless)
+            .help("Talk (or hold ⌃⌥Space anywhere)")
+            .disabled(state.isRunning)
+            if state.isRunning {
+                Button(role: .destructive) { state.stop() } label: { Label("Stop", systemImage: "stop.fill") }
+                    .keyboardShortcut(.escape, modifiers: [])
+            } else {
+                Button { state.sendDraft() } label: { Image(systemName: "arrow.up.circle.fill").font(.title2) }
+                    .buttonStyle(.borderless)
+                    .keyboardShortcut(.return, modifiers: [.command])
+                    .disabled(state.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(10)
+    }
+}
+
+struct EmptyHint: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Try:").font(.callout.bold())
+            Text("• “Open Safari and search for flights from Chennai to Delhi”")
+            Text("• “Make a new note called Groceries with milk and eggs”")
+            Text("• “What's the difference between RAM and storage?”")
+            Text("Hold ⌃⌥Space to talk. Press ⌃⌥Esc to stop anytime.").foregroundStyle(.secondary).padding(.top, 4)
+        }
+        .font(.callout)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+struct MessageRow: View {
+    let message: ChatMessage
+
+    var body: some View {
+        switch message.kind {
+        case .user:
+            HStack {
+                Spacer(minLength: 40)
+                Text(message.text).textSelection(.enabled).padding(8)
+                    .background(RoundedRectangle(cornerRadius: 10).fill(Color.accentColor.opacity(0.2)))
+            }
+        case .assistant:
+            HStack {
+                Text(message.text).textSelection(.enabled).padding(8)
+                    .background(RoundedRectangle(cornerRadius: 10).fill(Color.secondary.opacity(0.12)))
+                Spacer(minLength: 40)
+            }
+        case .action:
+            Label(message.text, systemImage: "cursorarrow.click.2").font(.caption).foregroundStyle(.secondary)
+        case .notice:
+            Label(message.text, systemImage: "info.circle").font(.caption).foregroundStyle(.orange)
+        case .error:
+            Label(message.text, systemImage: "xmark.octagon").font(.callout).foregroundStyle(.red)
+        }
+    }
+}
+
+/// Hands the hosting NSWindow to the app state so it can step aside while the agent works.
+struct WindowGrabber: NSViewRepresentable {
+    let onWindow: (NSWindow) -> Void
+
+    func makeNSView(context: Context) -> NSView {
+        let v = NSView()
+        DispatchQueue.main.async { if let w = v.window { onWindow(w) } }
+        return v
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        if let w = nsView.window { onWindow(w) }
+    }
+}
+
+// MARK: - Stop panel
+
+struct HUDView: View {
+    @ObservedObject var hud: HUDController
+    let onStop: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            ProgressView().controlSize(.small)
+            Text(hud.status.isEmpty ? "Working…" : hud.status)
+                .font(.callout).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
+            Button(action: onStop) { Label("Stop", systemImage: "stop.fill") }
+                .buttonStyle(.borderedProminent).tint(.red)
+        }
+        .padding(12)
+        .frame(width: 320, height: 64)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+    }
+}
+
+// MARK: - Setup and settings
+
+struct PermissionRows: View {
+    @ObservedObject var permissions: Permissions
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(Permissions.Kind.allCases) { kind in
+                HStack(alignment: .top) {
+                    Image(systemName: permissions.granted[kind] == true ? "checkmark.circle.fill" : "circle")
+                        .foregroundStyle(permissions.granted[kind] == true ? Color.green : Color.secondary)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(kind.rawValue + (kind.required ? "" : " (for voice)")).bold()
+                        Text(kind.why).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if permissions.granted[kind] != true {
+                        Button("Allow") { permissions.request(kind) }
+                    }
+                }
+            }
+            Text("After allowing Screen Recording or Accessibility, quit Kestrel (⌘Q) and open it again.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .onAppear { permissions.refresh() }
+        .onReceive(Timer.publish(every: 2, on: .main, in: .common).autoconnect()) { _ in permissions.refresh() }
+    }
+}
+
+struct KeyEditor: View {
+    @EnvironmentObject var state: AppState
+    @State private var keyText = ""
+    @State private var message = ""
+    @State private var models: [String] = []
+    @State private var checking = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                SecureField(state.hasKey ? "Key saved in Keychain (paste to replace)" : "Paste your Gemini API key", text: $keyText)
+                Button("Save") {
+                    message = state.saveKey(keyText) ? "Saved to your Keychain." : "Couldn't save to the Keychain."
+                    keyText = ""
+                }
+                .disabled(keyText.isEmpty)
+            }
+            HStack {
+                Button(checking ? "Checking…" : "Check key and list models") { Task { await check() } }
+                    .disabled(!state.hasKey || checking)
+                if state.hasKey { Button("Remove key", role: .destructive) { state.removeKey(); models = [] } }
+            }
+            if !models.isEmpty {
+                Picker("Model", selection: $state.model) {
+                    ForEach(models, id: \.self) { Text($0).tag($0) }
+                    if !models.contains(state.model) { Text(state.model).tag(state.model) }
+                }
+            }
+            if !message.isEmpty { Text(message).font(.caption).foregroundStyle(.secondary) }
+        }
+    }
+
+    private func check() async {
+        guard let key = Keychain.read() else { return }
+        checking = true
+        defer { checking = false }
+        do {
+            models = try await GeminiClient.listModels(apiKey: key)
+            message = models.isEmpty ? "The key works, but no Gemini models were listed." : "The key works. \(models.count) models available."
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+}
+
+struct SetupSheet: View {
+    @EnvironmentObject var state: AppState
+    @ObservedObject var permissions: Permissions
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Set up Kestrel").font(.title2.bold())
+            GroupBox("1. Gemini API key") { KeyEditor().padding(4) }
+            GroupBox("2. Permissions") { PermissionRows(permissions: permissions).padding(4) }
+            HStack {
+                Text("Your key stays in the macOS Keychain. Screenshots go only to Google's Gemini API.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 520)
+    }
+}
+
+struct SettingsView: View {
+    @EnvironmentObject var state: AppState
+
+    var body: some View {
+        Form {
+            Section("Gemini") {
+                KeyEditor()
+                TextField("Model id", text: $state.model)
+                Text("Default \(GeminiAPI.defaultModel). Use “Check key” to pick a newer one.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("Agent") {
+                Stepper("Step limit per task: \(state.maxSteps)", value: $state.maxSteps, in: 5...100, step: 5)
+                Text("Kestrel always asks before sending, deleting, paying, quitting apps or opening System Settings. It never types into password fields.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("Voice") {
+                TextField("Speech language (e.g. en-IN, ta-IN)", text: $state.speechLocale)
+                Toggle("Speak replies aloud", isOn: $state.speakReplies)
+                Text("Hold ⌃⌥Space to talk, release to send. ⌃⌥Esc stops a running task.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("Permissions") { PermissionRows(permissions: state.permissions) }
+        }
+        .formStyle(.grouped)
+        .frame(width: 520, height: 620)
+    }
+}
+
+// MARK: - Menu bar
+
+struct MenuContent: View {
+    @EnvironmentObject var state: AppState
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Text(state.status)
+        Divider()
+        Button("Open chat") {
+            openWindow(id: "main")
+            NSApp.activate()
+        }
+        Button(state.speech.isListening ? "Stop listening" : "Talk") { state.toggleListening() }
+            .disabled(state.isRunning)
+        Button("Stop task") { state.stop() }.disabled(!state.isRunning)
+        Divider()
+        SettingsLink { Text("Settings…") }
+        Button("Quit Kestrel") { NSApp.terminate(nil) }.keyboardShortcut("q")
+    }
+}
