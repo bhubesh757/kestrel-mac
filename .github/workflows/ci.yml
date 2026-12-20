@@ -35,6 +35,14 @@ jobs:
           test -x build/Kestrel.app/Contents/MacOS/Kestrel
           plutil -lint build/Kestrel.app/Contents/Info.plist
           codesign --verify --verbose=1 build/Kestrel.app
+      - name: Zip Kestrel.app
+        run: ditto -c -k --keepParent build/Kestrel.app build/Kestrel.zip
+      - name: Upload Kestrel.app
+        uses: actions/upload-artifact@v4
+        with:
+          name: Kestrel-app
+          path: swift/build/Kestrel.zip
+          retention-days: 14
 
   python:
     name: Python (unittest)
