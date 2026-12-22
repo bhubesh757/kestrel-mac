@@ -109,7 +109,12 @@ final class TakeoverMonitor: @unchecked Sendable {
             moved += hypot(event.getDoubleValueField(.mouseEventDeltaX), event.getDoubleValueField(.mouseEventDeltaY))
             if moved > threshold { fire() }
         case .leftMouseDown, .rightMouseDown, .otherMouseDown:
-            fire()
+            // A click on Kestrel's own HUD (its Stop button) is not a takeover.
+            let onOwnWindow = MainActor.assumeIsolated {
+                let p = NSEvent.mouseLocation
+                return NSApp.windows.contains { $0.isVisible && !$0.ignoresMouseEvents && $0.frame.contains(p) }
+            }
+            if !onOwnWindow { fire() }
         case .keyDown:
             let code = event.getIntegerValueField(.keyboardEventKeycode)
             if code == 53 { return }  // Esc has its own meaning

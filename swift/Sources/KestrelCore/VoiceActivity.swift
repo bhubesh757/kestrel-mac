@@ -31,6 +31,8 @@ public struct VoiceActivityDetector: Sendable {
     private var speechStart: TimeInterval = 0
     private var lastVoice: TimeInterval = 0
     private var activeThreshold: Float = 0
+    /// After a cut-off, wait for a quiet moment so steady noise (music, a fan) can't loop forever.
+    private var needsSilence = false
 
     public init(startRatio: Float = 3.0,
                 minimumThreshold: Float = 0.01,
@@ -52,6 +54,7 @@ public struct VoiceActivityDetector: Sendable {
     public mutating func reset() {
         isSpeaking = false
         candidateStart = nil
+        needsSilence = false
     }
 
     public mutating func process(level: Float, at time: TimeInterval) -> VoiceActivityEvent? {
@@ -60,6 +63,7 @@ public struct VoiceActivityDetector: Sendable {
             if level >= activeThreshold * 0.7 { lastVoice = time }
             if time - speechStart >= maxUtteranceSeconds {
                 isSpeaking = false
+                needsSilence = true
                 return .tooLong
             }
             if time - lastVoice >= silenceHangover {
@@ -71,6 +75,7 @@ public struct VoiceActivityDetector: Sendable {
 
         let threshold = startThreshold
         if level > threshold {
+            if needsSilence { return nil }
             if candidateStart == nil { candidateStart = time }
             if let start = candidateStart, time - start >= minSpeechSeconds {
                 isSpeaking = true
@@ -82,6 +87,7 @@ public struct VoiceActivityDetector: Sendable {
             }
         } else {
             candidateStart = nil
+            needsSilence = false
             // Learn the room: rise slowly, fall quickly.
             let alpha: Float = level > noiseFloor ? 0.05 : 0.2
             noiseFloor += (level - noiseFloor) * alpha
