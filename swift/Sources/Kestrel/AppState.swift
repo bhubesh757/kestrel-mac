@@ -4,17 +4,32 @@ import Foundation
 import KestrelCore
 import SwiftUI
 
-struct ChatMessage: Identifiable, Equatable {
-    enum Kind { case user, assistant, action, notice, error }
-    let id = UUID()
+struct ChatMessage: Identifiable, Equatable, Codable {
+    enum Kind: String, Codable { case user, assistant, action, notice, error, run }
+    var id = UUID()
     let kind: Kind
-    let text: String
+    /// For `.run`: how the task ended ("" while it runs).
+    var text: String
+    /// For `.run`: the task's steps.
+    var steps: [RunStep] = []
+
+    init(kind: Kind, text: String, steps: [RunStep] = []) {
+        self.kind = kind
+        self.text = text
+        self.steps = steps
+    }
 }
 
 /// App-wide state: chat log, settings, the running agent, voice and the stop controls.
 @MainActor
 final class AppState: ObservableObject {
-    @Published var messages: [ChatMessage] = []
+    @Published var messages: [ChatMessage] = [] { didSet { syncCurrentChat() } }
+    /// Saved chats for the sidebar, newest first.
+    @Published private(set) var chats: [ChatSession] = []
+    @Published private(set) var currentChatID: UUID?
+    /// The run card of the task in progress.
+    @Published private(set) var liveRunID: UUID?
+    @Published private(set) var isPaused = false
     @Published var draft = ""
     @Published var status = "Ready"
     @Published private(set) var isRunning = false
@@ -69,7 +84,9 @@ final class AppState: ObservableObject {
     private var stopReason: String?
     private var agent: Agent?
     private var runTask: Task<Void, Never>?
-    private var conversation: [String] = []
+    private var conversation: [String] = [] { didSet { syncCurrentChat() } }
+    private var switchingChat = false
+    private var saveTask: Task<Void, Never>?
     private var lastOtherApp: NSRunningApplication?
     private var started = false
     private var activationObserver: NSObjectProtocol?
@@ -93,6 +110,7 @@ final class AppState: ObservableObject {
         OverlayController.shared.glideSeconds = speed.glideSeconds
         customInstructions = d.string(forKey: "customInstructions") ?? ""
         memory = d.stringArray(forKey: "memory") ?? []
+        restoreChats()
     }
 
     private static func storedModel(_ provider: LLMProvider, _ defaults: UserDefaults) -> String {
@@ -133,6 +151,9 @@ final class AppState: ObservableObject {
                   app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return }
             // Capture `self` weakly in the Task itself: a @Sendable closure can't use the outer captured var.
             Task { @MainActor [weak self] in self?.lastOtherApp = app }
+        }
+        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.flushSave() }
         }
         if let front = NSWorkspace.shared.frontmostApplication,
            front.processIdentifier != ProcessInfo.processInfo.processIdentifier {
@@ -177,6 +198,12 @@ final class AppState: ObservableObject {
             return
         }
         messages.append(ChatMessage(kind: .user, text: text))
+        let run = ChatMessage(kind: .run, text: "")
+        messages.append(run)
+        liveRunID = run.id
+        hud.steps = []
+        isPaused = false
+        hud.paused = false
         let config = AgentConfig(maxTurns: maxSteps, settleMilliseconds: actionSpeed.settleMilliseconds,
                                  languageHint: languageName(speechLocale),
                                  installedApps: AppCatalog.names(), mode: mode,
@@ -201,9 +228,137 @@ final class AppState: ObservableObject {
     func stop() {
         guard isRunning else { return }
         status = "Stopping"
+        isPaused = false
+        hud.paused = false
         agent?.stop()
         runTask?.cancel()
         speaker.stop()
+    }
+
+    // MARK: Pause
+
+    /// Holds the task before its next action. After Resume, Kestrel looks at the screen again first.
+    func pause(reason: String = "Paused. Use the Mac freely, then press Resume.") {
+        guard isRunning, !isPaused, let agent else { return }
+        agent.pause()
+        isPaused = true
+        hud.paused = true
+        hud.pauseReason = reason
+        status = "Paused"
+        // While paused the user's mouse and keys are theirs.
+        takeover?.suspended = true
+    }
+
+    func resume() {
+        guard isRunning, isPaused, let agent else { return }
+        isPaused = false
+        hud.paused = false
+        status = "Resuming"
+        agent.resume()
+        // A moment to move the hand away from Resume before takeover watching starts again.
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard let self, self.isRunning, !self.isPaused else { return }
+            self.takeover?.rearm()
+            self.takeover?.suspended = false
+        }
+    }
+
+    func togglePause() { isPaused ? resume() : pause() }
+
+    // MARK: Chats
+
+    private func restoreChats() {
+        chats = ChatStore.loadAll()
+        if let latest = chats.first {
+            switchTo(latest)
+        } else {
+            let fresh = ChatSession()
+            chats = [fresh]
+            switchTo(fresh)
+        }
+    }
+
+    /// Starts a new chat, unless the current one is still empty.
+    func newChat() {
+        guard !isRunning else { return }
+        if let current = chats.first(where: { $0.id == currentChatID }), current.messages.isEmpty { return }
+        flushSave()
+        let fresh = ChatSession()
+        chats.insert(fresh, at: 0)
+        switchTo(fresh)
+    }
+
+    func selectChat(_ id: UUID) {
+        guard !isRunning, id != currentChatID, let chat = chats.first(where: { $0.id == id }) else { return }
+        flushSave()
+        // Drop the empty chat being left.
+        chats.removeAll { $0.id == currentChatID && $0.messages.isEmpty }
+        switchTo(chat)
+    }
+
+    func renameChat(_ id: UUID, to title: String) {
+        guard let i = chats.firstIndex(where: { $0.id == id }) else { return }
+        chats[i].title = String(title.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
+        ChatStore.save(chats[i])
+    }
+
+    func deleteChat(_ id: UUID) {
+        guard !(isRunning && id == currentChatID) else { return }
+        if id == currentChatID { saveTask?.cancel() }
+        chats.removeAll { $0.id == id }
+        ChatStore.delete(id)
+        guard id == currentChatID else { return }
+        if let next = chats.first {
+            switchTo(next)
+        } else {
+            let fresh = ChatSession()
+            chats = [fresh]
+            switchTo(fresh)
+        }
+    }
+
+    func deleteAllChats() {
+        guard !isRunning else { return }
+        saveTask?.cancel()
+        ChatStore.deleteAll()
+        let fresh = ChatSession()
+        chats = [fresh]
+        switchTo(fresh)
+    }
+
+    private func switchTo(_ chat: ChatSession) {
+        switchingChat = true
+        currentChatID = chat.id
+        messages = chat.messages
+        conversation = chat.context
+        switchingChat = false
+        draft = ""
+        if !isRunning { status = "Ready" }
+    }
+
+    /// Copies the open chat into the sidebar list and saves it shortly after.
+    private func syncCurrentChat() {
+        guard !switchingChat, let id = currentChatID, let i = chats.firstIndex(where: { $0.id == id }) else { return }
+        chats[i].messages = messages
+        chats[i].context = conversation
+        chats[i].updated = Date()
+        if chats[i].title.isEmpty, let first = messages.first(where: { $0.kind == .user }) {
+            chats[i].title = String(first.text.prefix(60))
+        }
+        if i != 0 { chats.insert(chats.remove(at: i), at: 0) }
+        let chat = chats[0]
+        saveTask?.cancel()
+        saveTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            guard !Task.isCancelled else { return }
+            ChatStore.save(chat)
+        }
+    }
+
+    private func flushSave() {
+        saveTask?.cancel()
+        if let chat = chats.first(where: { $0.id == currentChatID }) { ChatStore.save(chat) }
     }
 
     // MARK: Memory
@@ -234,8 +389,7 @@ final class AppState: ObservableObject {
         let monitor = TakeoverMonitor { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self, self.isRunning else { return }
-                self.stopReason = "You took over."
-                self.stop()
+                self.pause(reason: "You took over, so I paused. Press Resume when you're ready, or Stop.")
             }
         }
         if monitor.start() {
@@ -254,6 +408,16 @@ final class AppState: ObservableObject {
     private func finish(_ outcome: AgentOutcome, task: String) {
         stopTakeoverWatch()
         isRunning = false
+        isPaused = false
+        hud.paused = false
+        if let id = liveRunID, let i = messages.firstIndex(where: { $0.id == id }) {
+            if messages[i].steps.isEmpty {
+                messages.remove(at: i)
+            } else {
+                messages[i].text = Self.outcomeLabel(outcome)
+            }
+        }
+        liveRunID = nil
         agent = nil
         runTask = nil
         conversation.append("User: \(task)")
@@ -288,14 +452,36 @@ final class AppState: ObservableObject {
         handsFreeDidFinish(outcome)
     }
 
+    private static func outcomeLabel(_ outcome: AgentOutcome) -> String {
+        switch outcome {
+        case .done: return "Done"
+        case .asked: return "Waiting for you"
+        case .stopped: return "Stopped"
+        case .failed: return "Failed"
+        case .outOfSteps: return "Out of steps"
+        }
+    }
+
     func handle(_ event: AgentEvent) {
         switch event {
         case .status(let s):
-            status = s
+            if !isPaused { status = s }
             hud.status = s
+        case .step(let n, let jpeg):
+            let step = RunStep(number: n, thumbnail: Thumbnail.make(jpeg))
+            hud.steps.append(step)
+            if hud.steps.count > 40 { hud.steps.removeFirst(hud.steps.count - 40) }
+            if let id = liveRunID, let i = messages.firstIndex(where: { $0.id == id }) {
+                messages[i].steps.append(step)
+            }
         case .action(let a):
-            messages.append(ChatMessage(kind: .action, text: a))
             hud.status = a
+            if !hud.steps.isEmpty { hud.steps[hud.steps.count - 1].actions.append(a) }
+            if let id = liveRunID, let i = messages.firstIndex(where: { $0.id == id }), !messages[i].steps.isEmpty {
+                messages[i].steps[messages[i].steps.count - 1].actions.append(a)
+            } else {
+                messages.append(ChatMessage(kind: .action, text: a))
+            }
         case .say(let t):
             messages.append(ChatMessage(kind: .assistant, text: t))
             if speakReplies || handsFree { speakAloud(t) }
@@ -507,11 +693,24 @@ struct AlertConfirmer: Confirmer {
     }
 }
 
-/// A small always-on-top panel with the current step and a Stop button while the agent works.
+/// An always-on-top panel while the agent works: status, Pause/Resume, Stop, and (expanded) the live steps.
 @MainActor
 final class HUDController: ObservableObject {
+    static let width: CGFloat = 380
+    static let collapsedHeight: CGFloat = 64
+    static let expandedHeight: CGFloat = 360
+
     @Published var status = ""
     @Published var modeLabel = ""
+    @Published var steps: [RunStep] = []
+    @Published var paused = false
+    @Published var pauseReason = ""
+    @Published var expanded: Bool = UserDefaults.standard.object(forKey: "hudExpanded") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(expanded, forKey: "hudExpanded")
+            place()
+        }
+    }
     private var panel: NSPanel?
 
     final class Panel: NSPanel {
@@ -520,7 +719,7 @@ final class HUDController: ObservableObject {
 
     func show(state: AppState) {
         if panel == nil {
-            let p = Panel(contentRect: NSRect(x: 0, y: 0, width: 320, height: 64),
+            let p = Panel(contentRect: NSRect(x: 0, y: 0, width: Self.width, height: Self.collapsedHeight),
                           styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
             p.isFloatingPanel = true
             p.level = .statusBar
@@ -529,14 +728,22 @@ final class HUDController: ObservableObject {
             p.isOpaque = false
             p.backgroundColor = .clear
             p.hasShadow = true
-            p.contentView = NSHostingView(rootView: HUDView(hud: self, listener: state.listener, onStop: { [weak state] in state?.stop() }))
+            p.contentView = NSHostingView(rootView: HUDView(hud: self, listener: state.listener,
+                                                            onStop: { [weak state] in state?.stop() },
+                                                            onPause: { [weak state] in state?.togglePause() }))
             panel = p
+            HUDPassThrough.panel = p
         }
-        if let screen = NSScreen.main, let p = panel {
-            let vf = screen.visibleFrame
-            p.setFrameOrigin(NSPoint(x: vf.maxX - p.frame.width - 16, y: vf.minY + 16))
-        }
+        place()
         panel?.orderFrontRegardless()
+    }
+
+    /// Bottom-right corner of the main screen, growing upwards when expanded.
+    private func place() {
+        guard let p = panel, let screen = NSScreen.main else { return }
+        let vf = screen.visibleFrame
+        let h = expanded ? Self.expandedHeight : Self.collapsedHeight
+        p.setFrame(NSRect(x: vf.maxX - Self.width - 16, y: vf.minY + 16, width: Self.width, height: h), display: true)
     }
 
     func hide() {

@@ -29,6 +29,8 @@ public enum AgentEvent: Sendable, Equatable {
     case notice(String)
     /// The model asked to remember a lasting fact about the user.
     case remember(String)
+    /// A new step began; `screenshot` is the JPEG the model is about to see.
+    case step(Int, screenshot: Data)
 }
 
 public protocol AgentObserver: Sendable {
@@ -105,6 +107,7 @@ public final class Agent: @unchecked Sendable {
     private let config: AgentConfig
     private let lock = NSLock()
     private var stopFlag = false
+    private var pauseFlag = false
 
     public init(model: PlannerModel, desktop: Desktop, confirmer: Confirmer, observer: AgentObserver? = nil,
                 gate: SafetyGate = SafetyGate(), config: AgentConfig = AgentConfig()) {
@@ -121,9 +124,33 @@ public final class Agent: @unchecked Sendable {
         setStopFlag(true)
     }
 
+    /// Hold the task before its next action or step. The screen may change meanwhile,
+    /// so after `resume()` the agent takes a fresh look instead of running the rest of the old step.
+    public func pause() {
+        lock.lock(); pauseFlag = true; lock.unlock()
+    }
+
+    public func resume() {
+        lock.lock(); pauseFlag = false; lock.unlock()
+    }
+
+    public var isPaused: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return pauseFlag
+    }
+
     // NSLock.lock() is unavailable from async contexts, so the lock is only taken in these sync helpers.
     private func setStopFlag(_ value: Bool) {
         lock.lock(); stopFlag = value; lock.unlock()
+    }
+
+    /// Waits while paused. True when it had to wait.
+    private func waitWhilePaused() async -> Bool {
+        guard isPaused else { return false }
+        while isPaused && !stopRequested {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        return true
     }
 
     private var stopRequested: Bool {
@@ -147,6 +174,7 @@ public final class Agent: @unchecked Sendable {
 
     public func run(task: String, conversation: [String] = []) async -> AgentOutcome {
         setStopFlag(false)
+        resume()
         let system = Prompt.system(languageHint: config.languageHint, installedApps: config.installedApps,
                                    mode: config.mode, customInstructions: config.customInstructions,
                                    memory: config.memory)
@@ -157,6 +185,7 @@ public final class Agent: @unchecked Sendable {
         var emptyTurns = 0
 
         for turn in 1...config.maxTurns {
+            _ = await waitWhilePaused()
             if stopRequested { return .stopped("Stopped.") }
             await observer?.agent(.status("Looking at the screen · step \(turn) of \(config.maxTurns)"))
             let snap: Snapshot
@@ -165,6 +194,7 @@ public final class Agent: @unchecked Sendable {
             } catch {
                 return .failed("I couldn't read the screen: \(error.localizedDescription)")
             }
+            await observer?.agent(.step(turn, screenshot: snap.jpeg))
             let context = ContextBuilder.build(ContextInput(
                 task: task, turn: turn, maxTurns: config.maxTurns, snapshot: snap,
                 confirmed: confirmed, feedback: feedback, notes: notes, conversation: conversation))
@@ -248,6 +278,11 @@ public final class Agent: @unchecked Sendable {
 
     private func handle(_ line: String, _ snap: Snapshot, _ state: inout TurnState) async -> LineResult {
         if stopRequested { return .finish(.stopped("Stopped.")) }
+        if await waitWhilePaused() {
+            if stopRequested { return .finish(.stopped("Stopped.")) }
+            state.feedback.append("The user paused you and may have changed the screen. Look at the new screenshot before acting.")
+            return .endTurn
+        }
         let command: Command
         switch CommandParser.parse(line) {
         case .skip:

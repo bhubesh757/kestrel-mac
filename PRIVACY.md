@@ -3,7 +3,7 @@
 Kestrel is a Mac app that acts on your screen for you. This page says what leaves your Mac and what stays on it.
 
 ## What is sent to your model provider
-You pick the provider: Google Gemini (the default), Anthropic Claude, OpenAI, or an OpenAI-compatible server at an address you set.
+You pick the provider: Google Gemini (the default), Anthropic Claude, OpenAI, a built-in free-tier service (Groq, OpenRouter, GitHub Models, SambaNova, Mistral, Cloudflare, NVIDIA, Hugging Face, Cohere), or an OpenAI-compatible server at an address you set.
 - For each step of a task: a screenshot of your main display (Kestrel's own windows are left out), the frontmost app's name, and the text of its accessibility elements (button and field labels, with values where macOS provides them).
 - The text of your task and the recent chat messages Kestrel uses for context.
 - Your custom instructions and memory entries, if you have set any.
@@ -12,7 +12,7 @@ You pick the provider: Google Gemini (the default), Anthropic Claude, OpenAI, or
 
 ## What stays on your Mac
 - Your API keys are stored in the macOS login Keychain. They are never written to files, logs or preferences.
-- Chat history, memory, settings and the app list stay on your Mac.
+- Chat history, memory, settings and the app list stay on your Mac. Saved chats include small copies of the screenshots from each step; they live in ~/Library/Application Support/<app id>/Chats, and you can delete one chat (right-click it in the sidebar) or all of them (the … menu under the sidebar).
 - Kestrel has no server of its own. Nothing you do is stored or collected by Kestrel's authors.
 
 ## Speech

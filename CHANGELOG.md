@@ -5,6 +5,10 @@
 - Free-tier providers built in: Groq, OpenRouter, GitHub Models, SambaNova, Mistral, Cloudflare Workers AI, NVIDIA, Hugging Face and Cohere. Pick one, paste its key, done.
 - Settings links to each provider's key page, suggests models that accept images, and can check any OpenAI-style key and list its models.
 - The local default model is now `qwen2.5vl:3b`, which fits Macs with 8 GB of memory.
+- Chat history: a sidebar of saved chats grouped by date. New chat (⌘N), rename, delete, delete all.
+- Live steps: each task shows as a card with one row per step, the screenshot Kestrel saw (click to enlarge) and what it did.
+- The floating panel can expand to show the steps live, with Pause/Resume and Stop. Task menu: Pause ⇧⌘P, Stop ⌘.
+- Taking over the mouse or keyboard now pauses the task instead of stopping it. After Resume, Kestrel looks at the screen again before acting.
 
 ## 2.1.0
 

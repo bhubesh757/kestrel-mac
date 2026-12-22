@@ -407,6 +407,43 @@ final class HarnessTests: XCTestCase {
         XCTAssertEqual(model.calls, 1)
     }
 
+    func testPauseEndsTheStepAndResumeLooksAgain() async {
+        let model = ScriptedModel([.reply("click 1 1\nclick 2 2\n"), .reply("done \"ok\"")])
+        let desk = ScriptedDesktop()
+        let observer = RecordingObserver()
+        let agent = Agent(model: model, desktop: desk, confirmer: FakeConfirmer(true), observer: observer, config: config())
+        desk.onPerform = {
+            agent.pause()
+            Task {
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                agent.resume()
+            }
+        }
+        let outcome = await agent.run(task: "click things")
+        XCTAssertEqual(outcome, .done("ok"))
+        // The second click belonged to the step before the pause, so it never ran.
+        XCTAssertEqual(desk.performed, [.click(x: 1, y: 1, button: .left, count: 1)])
+        XCTAssertEqual(model.calls, 2)
+        XCTAssertTrue(model.seen[1].last?.text.contains("The user paused you") ?? false)
+        XCTAssertEqual(observer.events.filter { if case .step = $0 { return true } else { return false } }.count, 2)
+    }
+
+    func testStopWhilePausedStops() async {
+        let model = ScriptedModel([.reply("click 1 1\nclick 2 2\n")])
+        let desk = ScriptedDesktop()
+        let agent = Agent(model: model, desktop: desk, confirmer: FakeConfirmer(true), config: config())
+        desk.onPerform = {
+            agent.pause()
+            Task {
+                try? await Task.sleep(nanoseconds: 200_000_000)
+                agent.stop()
+            }
+        }
+        let outcome = await agent.run(task: "x")
+        XCTAssertEqual(outcome, .stopped("Stopped."))
+        XCTAssertEqual(desk.performed.count, 1)
+    }
+
     func testRunClearsAnEarlierStop() async {
         let model = ScriptedModel([.reply("done \"ok\"")])
         let agent = Agent(model: model, desktop: ScriptedDesktop(), confirmer: FakeConfirmer(true), config: config())

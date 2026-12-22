@@ -69,12 +69,15 @@ struct ChatView: View {
                     if state.messages.isEmpty {
                         EmptyHint().padding(.top, 40)
                     }
-                    ForEach(state.messages) { MessageRow(message: $0).id($0.id) }
+                    ForEach(state.messages) { MessageRow(message: $0, live: $0.id == state.liveRunID).id($0.id) }
                 }
                 .padding(12)
             }
             .onChange(of: state.messages.count) {
                 if let last = state.messages.last { withAnimation { proxy.scrollTo(last.id, anchor: .bottom) } }
+            }
+            .onChange(of: state.currentChatID) {
+                if let last = state.messages.last { proxy.scrollTo(last.id, anchor: .bottom) }
             }
         }
     }
@@ -182,9 +185,12 @@ struct EmptyHint: View {
 
 struct MessageRow: View {
     let message: ChatMessage
+    var live = false
 
     var body: some View {
         switch message.kind {
+        case .run:
+            RunCard(message: message, live: live)
         case .user:
             HStack {
                 Spacer(minLength: 40)
@@ -204,6 +210,205 @@ struct MessageRow: View {
         case .error:
             Label(message.text, systemImage: "xmark.octagon").font(.callout).foregroundStyle(.red)
         }
+    }
+}
+
+/// A task's steps in the chat: one row per step with the screenshot Kestrel saw and what it did.
+struct RunCard: View {
+    let message: ChatMessage
+    let live: Bool
+    @State private var expanded: Bool?
+
+    private var isExpanded: Binding<Bool> {
+        Binding(get: { expanded ?? live }, set: { expanded = $0 })
+    }
+
+    var body: some View {
+        DisclosureGroup(isExpanded: isExpanded) {
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(message.steps) { StepRow(step: $0) }
+            }
+            .padding(.top, 8)
+        } label: {
+            HStack(spacing: 6) {
+                if live {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Image(systemName: icon).foregroundStyle(tint)
+                }
+                Text(live ? "Working" : (message.text.isEmpty ? "Task" : message.text)).font(.callout.weight(.medium))
+                Text("· \(message.steps.count) step\(message.steps.count == 1 ? "" : "s") · \(actionCount) action\(actionCount == 1 ? "" : "s")")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color.secondary.opacity(0.08)))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.secondary.opacity(0.15)))
+        .animation(.easeOut(duration: 0.2), value: message.steps.count)
+    }
+
+    private var actionCount: Int { message.steps.reduce(0) { $0 + $1.actions.count } }
+
+    private var icon: String {
+        switch message.text {
+        case "Done": return "checkmark.circle.fill"
+        case "Failed": return "xmark.octagon.fill"
+        case "Stopped": return "stop.circle.fill"
+        default: return "clock.fill"
+        }
+    }
+
+    private var tint: Color {
+        switch message.text {
+        case "Done": return .green
+        case "Failed": return .red
+        default: return .orange
+        }
+    }
+}
+
+struct StepRow: View {
+    let step: RunStep
+    var thumbnailWidth: CGFloat = 120
+    @State private var zoomed = false
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            if let data = step.thumbnail, let image = NSImage(data: data) {
+                Image(nsImage: image)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: thumbnailWidth)
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.secondary.opacity(0.25)))
+                    .onTapGesture { zoomed = true }
+                    .help("Click to enlarge")
+                    .popover(isPresented: $zoomed) {
+                        Image(nsImage: image).resizable().scaledToFit().frame(width: 640).padding(8)
+                    }
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Step \(step.number)").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                if step.actions.isEmpty {
+                    Text("Looked at the screen").font(.caption).foregroundStyle(.secondary)
+                }
+                ForEach(Array(step.actions.enumerated()), id: \.offset) { _, action in
+                    Label(action, systemImage: "checkmark.circle.fill")
+                        .font(.caption)
+                        .labelStyle(StepLabelStyle())
+                }
+            }
+            Spacer(minLength: 0)
+        }
+    }
+}
+
+private struct StepLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 4) {
+            configuration.icon.foregroundStyle(.green)
+            configuration.title.textSelection(.enabled)
+        }
+    }
+}
+
+// MARK: - Sidebar
+
+struct MainView: View {
+    @EnvironmentObject var state: AppState
+
+    var body: some View {
+        NavigationSplitView {
+            ChatSidebar()
+                .navigationSplitViewColumnWidth(min: 180, ideal: 230, max: 340)
+        } detail: {
+            ChatView(speech: state.speech, permissions: state.permissions)
+        }
+        .navigationTitle(state.chats.first(where: { $0.id == state.currentChatID })?.displayTitle ?? "Kestrel")
+    }
+}
+
+struct ChatSidebar: View {
+    @EnvironmentObject var state: AppState
+    @State private var renaming: UUID?
+    @State private var renameText = ""
+    @State private var confirmClearAll = false
+
+    private var selection: Binding<UUID?> {
+        Binding(get: { state.currentChatID }, set: { if let id = $0 { state.selectChat(id) } })
+    }
+
+    var body: some View {
+        List(selection: selection) {
+            ForEach(groups, id: \.title) { group in
+                Section(group.title) {
+                    ForEach(group.chats) { chat in row(chat).tag(chat.id as UUID?) }
+                }
+            }
+        }
+        .listStyle(.sidebar)
+        .disabled(state.isRunning)
+        .onDeleteCommand { if let id = state.currentChatID { state.deleteChat(id) } }
+        .toolbar {
+            ToolbarItem {
+                Button { state.newChat() } label: { Label("New Chat", systemImage: "square.and.pencil") }
+                    .disabled(state.isRunning)
+                    .help("New chat (⌘N)")
+            }
+        }
+        .safeAreaInset(edge: .bottom) {
+            HStack {
+                Text("\(state.chats.filter { !$0.messages.isEmpty }.count) chats").font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Menu {
+                    Button("Delete All Chats…", role: .destructive) { confirmClearAll = true }
+                } label: { Image(systemName: "ellipsis.circle") }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .disabled(state.isRunning)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+        }
+        .confirmationDialog("Delete all chats?", isPresented: $confirmClearAll) {
+            Button("Delete All", role: .destructive) { state.deleteAllChats() }
+        } message: {
+            Text("Every saved chat and its step screenshots are removed from this Mac.")
+        }
+    }
+
+    @ViewBuilder
+    private func row(_ chat: ChatSession) -> some View {
+        if renaming == chat.id {
+            TextField("Name", text: $renameText)
+                .onSubmit { state.renameChat(chat.id, to: renameText); renaming = nil }
+                .onExitCommand { renaming = nil }
+        } else {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(chat.displayTitle).lineLimit(1)
+                Text(chat.updated, format: .relative(presentation: .named))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            .contextMenu {
+                Button("Rename…") { renameText = chat.title; renaming = chat.id }
+                Button("Delete", role: .destructive) { state.deleteChat(chat.id) }
+            }
+        }
+    }
+
+    private struct ChatGroup { let title: String; let chats: [ChatSession] }
+
+    private var groups: [ChatGroup] {
+        let cal = Calendar.current
+        let now = Date()
+        var today: [ChatSession] = [], week: [ChatSession] = [], older: [ChatSession] = []
+        for chat in state.chats {
+            if cal.isDateInToday(chat.updated) { today.append(chat) }
+            else if let d = cal.date(byAdding: .day, value: -7, to: now), chat.updated > d { week.append(chat) }
+            else { older.append(chat) }
+        }
+        return [ChatGroup(title: "Today", chats: today), ChatGroup(title: "Previous 7 Days", chats: week),
+                ChatGroup(title: "Older", chats: older)].filter { !$0.chats.isEmpty }
     }
 }
 
@@ -228,24 +433,67 @@ struct HUDView: View {
     @ObservedObject var hud: HUDController
     @ObservedObject var listener: HandsFreeListener
     let onStop: () -> Void
+    let onPause: () -> Void
+
+    private var statusText: String {
+        if hud.paused { return hud.pauseReason }
+        if listener.isHearing { return "“\(listener.transcript)”" }
+        return hud.status.isEmpty ? "Working…" : hud.status
+    }
 
     var body: some View {
-        HStack(spacing: 10) {
-            ProgressView().controlSize(.small)
-            if !hud.modeLabel.isEmpty {
-                Text(hud.modeLabel).font(.caption2.weight(.semibold))
-                    .padding(.horizontal, 6).padding(.vertical, 2)
-                    .background(Capsule().fill(Color.accentColor.opacity(0.25)))
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                if hud.paused {
+                    Image(systemName: "pause.circle.fill").foregroundStyle(.orange).font(.title3)
+                } else {
+                    ProgressView().controlSize(.small)
+                }
+                if !hud.modeLabel.isEmpty {
+                    Text(hud.modeLabel).font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(Capsule().fill(Color.accentColor.opacity(0.25)))
+                }
+                if listener.isHearing { LevelMeter(level: listener.level, active: true) }
+                Text(statusText)
+                    .font(.callout).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
+                Button { hud.expanded.toggle() } label: {
+                    Image(systemName: hud.expanded ? "chevron.down" : "chevron.up")
+                }
+                .buttonStyle(.borderless)
+                .help(hud.expanded ? "Hide steps" : "Show steps")
+                Button(action: onPause) { Image(systemName: hud.paused ? "play.fill" : "pause.fill") }
+                    .help(hud.paused ? "Resume" : "Pause")
+                Button(action: onStop) { Image(systemName: "stop.fill") }
+                    .buttonStyle(.borderedProminent).tint(.red)
+                    .help("Stop (Esc Esc)")
             }
-            if listener.isHearing { LevelMeter(level: listener.level, active: true) }
-            Text(listener.isHearing ? "“\(listener.transcript)”" : (hud.status.isEmpty ? "Working…" : hud.status))
-                .font(.callout).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
-            Button(action: onStop) { Label("Stop", systemImage: "stop.fill") }
-                .buttonStyle(.borderedProminent).tint(.red)
+            if hud.expanded {
+                Divider()
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 10) {
+                            if hud.steps.isEmpty {
+                                Text("Steps show up here as Kestrel works.").font(.caption).foregroundStyle(.secondary)
+                            }
+                            ForEach(hud.steps) { StepRow(step: $0, thumbnailWidth: 110).id($0.id) }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .onChange(of: hud.steps.last?.actions.count) { scrollToEnd(proxy) }
+                    .onChange(of: hud.steps.count) { scrollToEnd(proxy) }
+                }
+            }
         }
         .padding(12)
-        .frame(width: 320, height: 64)
+        .frame(width: HUDController.width,
+               height: hud.expanded ? HUDController.expandedHeight : HUDController.collapsedHeight, alignment: .top)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+        .animation(.easeOut(duration: 0.15), value: hud.paused)
+    }
+
+    private func scrollToEnd(_ proxy: ScrollViewProxy) {
+        if let last = hud.steps.last { withAnimation { proxy.scrollTo(last.id, anchor: .bottom) } }
     }
 }
 
@@ -510,7 +758,15 @@ struct MenuContent: View {
         Button(state.speech.isListening ? "Stop listening" : "Talk") { state.toggleListening() }
             .disabled(state.isRunning)
         Button(state.handsFree ? "Turn off hands-free voice  ⌃Space" : "Hands-free voice  ⌃Space") { state.toggleHandsFree() }
+        Button(state.isPaused ? "Resume task" : "Pause task") { state.togglePause() }.disabled(!state.isRunning)
         Button("Stop task") { state.stop() }.disabled(!state.isRunning)
+        Divider()
+        Button("New chat") {
+            state.newChat()
+            openWindow(id: "main")
+            NSApp.activate()
+        }
+        .disabled(state.isRunning)
         Divider()
         SettingsLink { Text("Settings…") }
         Button("Quit Kestrel") { NSApp.terminate(nil) }.keyboardShortcut("q")
