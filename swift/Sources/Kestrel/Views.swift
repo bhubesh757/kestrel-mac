@@ -650,6 +650,9 @@ struct SettingsView: View {
             }
             Section("Agent") {
                 Stepper("Step limit per task: \(state.maxSteps)", value: $state.maxSteps, in: 5...100, step: 5)
+                Toggle("Pause when I use the mouse or keyboard", isOn: $state.pauseOnTakeover)
+                Text("Off: Kestrel keeps working while you use your Mac. It moves the real pointer, so if you click at the same moment, a click may land in the wrong place. Pause or stop anytime from the floating panel, the menu bar, or Esc Esc.")
+                    .font(.caption).foregroundStyle(.secondary)
                 Text("Kestrel always asks before sending, deleting, paying, quitting apps or opening System Settings. It never types into password fields.")
                     .font(.caption).foregroundStyle(.secondary)
             }
@@ -694,6 +697,7 @@ struct SettingsView: View {
             Section("Voice") {
                 TextField("Speech language (e.g. en-IN, ta-IN)", text: $state.speechLocale)
                 Toggle("Speak replies aloud", isOn: $state.speakReplies)
+                Toggle("Show listening bar at the top of the screen", isOn: $state.showListeningBar)
                 VoiceEditor()
                 Toggle("Hands-free voice (mic turns on and off by itself)", isOn: Binding(
                     get: { state.handsFree }, set: { state.setHandsFree($0) }))

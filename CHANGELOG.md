@@ -8,7 +8,8 @@
 - Chat history: a sidebar of saved chats grouped by date. New chat (⌘N), rename, delete, delete all.
 - Live steps: each task shows as a card with one row per step, the screenshot Kestrel saw (click to enlarge) and what it did.
 - The floating panel can expand to show the steps live, with Pause/Resume and Stop. Task menu: Pause ⇧⌘P, Stop ⌘.
-- Taking over the mouse or keyboard now pauses the task instead of stopping it. After Resume, Kestrel looks at the screen again before acting.
+- Kestrel no longer stops when you use the mouse or keyboard: it keeps working. To have it pause instead, turn on Settings › Agent › "Pause when I use the mouse or keyboard". After Resume, Kestrel looks at the screen again before acting.
+- Listening bar: a small pill at the top of the screen shows when Kestrel is listening, with a level meter and the live transcript (Settings › Voice to turn off).
 
 ## 2.1.0
 

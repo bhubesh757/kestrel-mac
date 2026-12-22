@@ -56,7 +56,14 @@ final class AppState: ObservableObject {
     @Published var voiceIdentifier: String { didSet { defaults.set(voiceIdentifier, forKey: "voiceIdentifier") } }
     @Published var speechRate: Float { didSet { defaults.set(speechRate, forKey: "speechRate") } }
     @Published var maxSteps: Int { didSet { defaults.set(maxSteps, forKey: "maxSteps") } }
+    /// Pause the task when the user moves the mouse or types. Off: Kestrel keeps going.
+    @Published var pauseOnTakeover: Bool = UserDefaults.standard.bool(forKey: "pauseOnTakeover") {
+        didSet { UserDefaults.standard.set(pauseOnTakeover, forKey: "pauseOnTakeover") }
+    }
     @Published var speakReplies: Bool { didSet { defaults.set(speakReplies, forKey: "speakReplies") } }
+    @Published var showListeningBar: Bool = UserDefaults.standard.object(forKey: "showListeningBar") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(showListeningBar, forKey: "showListeningBar") }
+    }
     @Published var speechLocale: String { didSet { defaults.set(speechLocale, forKey: "speechLocale") } }
     @Published var mode: AgentMode { didSet { defaults.set(mode.rawValue, forKey: "agentMode") } }
     @Published var actionSpeed: ActionSpeed {
@@ -77,6 +84,7 @@ final class AppState: ObservableObject {
     private let speaker = Speaker()
     private let hotkeys = Hotkeys()
     private let hud = HUDController()
+    private let listeningBar = ListeningBarController()
     private let desktop = MacDesktop()
     private let escape = EscapeMonitor()
     private var takeover: TakeoverMonitor?
@@ -133,6 +141,7 @@ final class AppState: ObservableObject {
         escape.onSingle = { OverlayController.shared.clear() }
         escape.onDouble = { [weak self] in self?.stop() }
         escape.install()
+        listeningBar.attach(speech: speech, listener: listener, enabled: $showListeningBar.eraseToAnyPublisher())
         hasKey = Keychain.read(for: provider) != nil
         permissions.refresh()
         showSetup = !permissions.allRequiredGranted || !keyReady
@@ -216,7 +225,8 @@ final class AppState: ObservableObject {
         status = "Starting"
         stopReason = nil
         // In Guide mode the user is expected to use the Mac while Kestrel points, so only Act mode watches for takeover.
-        if mode == .act { startTakeoverWatch() }
+        // Off by default: Kestrel keeps working while the user uses the Mac. Opt in under Settings › Agent.
+        if mode == .act && pauseOnTakeover { startTakeoverWatch() }
         enterRunMode()
         let history = conversation
         runTask = Task { [weak self] in
