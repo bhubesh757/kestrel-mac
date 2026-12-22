@@ -288,12 +288,25 @@ struct ProviderEditor: View {
                 ForEach(LLMProvider.allCases, id: \.self) { Text($0.displayName).tag($0) }
             }
             .disabled(state.isRunning)
-            if state.provider == .openaiCompatible {
+            if state.provider.editableBaseURL {
                 TextField("Base URL", text: $state.baseURL)
+                if state.provider == .cloudflare {
+                    Text("Replace \(LLMProvider.accountPlaceholder) with your account id (Cloudflare dashboard › Workers AI). The token needs Workers AI access.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            if let page = state.provider.keyPage, let url = URL(string: page) {
+                Link("Get a \(state.provider.serviceName) key", destination: url).font(.caption)
             }
             // A new provider gets a fresh editor, so a typed key can't be saved under the wrong one.
             KeyEditor().id(state.provider)
-            TextField("Model id", text: $state.model)
+            HStack {
+                TextField("Model id", text: $state.model)
+                Menu("Suggested") {
+                    ForEach(state.provider.suggestedModels, id: \.self) { m in Button(m) { state.model = m } }
+                }
+                .fixedSize()
+            }
             Text("Default \(state.provider.defaultModel). The model must accept images.")
                 .font(.caption).foregroundStyle(.secondary)
         }
@@ -320,9 +333,9 @@ struct KeyEditor: View {
                 .disabled(keyText.isEmpty)
             }
             HStack {
-                if state.provider == .gemini {
+                if state.provider != .anthropic {
                     Button(checking ? "Checking…" : "Check key and list models") { Task { await check() } }
-                        .disabled(!state.hasKey || checking)
+                        .disabled(!state.keyReady || checking)
                 }
                 if state.hasKey { Button("Remove key", role: .destructive) { state.removeKey(); models = [] } }
             }
@@ -337,12 +350,19 @@ struct KeyEditor: View {
     }
 
     private func check() async {
-        guard let key = Keychain.read(for: .gemini) else { return }
+        let provider = state.provider
+        guard let key = Keychain.read(for: provider) ?? (provider.needsKey ? nil : "") else { return }
         checking = true
         defer { checking = false }
         do {
-            models = try await GeminiClient.listModels(apiKey: key)
-            message = models.isEmpty ? "The key works, but no Gemini models were listed." : "The key works. \(models.count) models available."
+            if provider == .gemini {
+                models = try await GeminiClient.listModels(apiKey: key)
+            } else {
+                models = try await OpenAIClient.listModels(provider: provider, apiKey: key,
+                                                            baseURL: provider.editableBaseURL ? state.baseURL : provider.defaultBaseURL)
+            }
+            let note = provider == .gemini ? "" : " Not all of them accept images; if unsure, pick from Suggested."
+            message = models.isEmpty ? "The key works, but no models were listed." : "The key works. \(models.count) models available." + note
         } catch {
             message = error.localizedDescription
         }

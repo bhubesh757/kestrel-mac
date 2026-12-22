@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.2.0
+
+- Free-tier providers built in: Groq, OpenRouter, GitHub Models, SambaNova, Mistral, Cloudflare Workers AI, NVIDIA, Hugging Face and Cohere. Pick one, paste its key, done.
+- Settings links to each provider's key page, suggests models that accept images, and can check any OpenAI-style key and list its models.
+- The local default model is now `qwen2.5vl:3b`, which fits Macs with 8 GB of memory.
+
 ## 2.1.0
 
 - More model providers: Claude, OpenAI, and any OpenAI-compatible server (Ollama, LM Studio, OpenRouter), besides Gemini. Each keeps its own key and model.

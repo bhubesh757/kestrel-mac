@@ -1,24 +1,60 @@
 import Foundation
 
 /// The LLM services Kestrel can use as its planner.
+/// Every case but Gemini and Anthropic speaks the OpenAI Chat Completions API.
 public enum LLMProvider: String, CaseIterable, Sendable {
-    case gemini, anthropic, openai, openaiCompatible
+    case gemini, anthropic, openai
+    // Hosted services with a free tier, each with its own key.
+    case groq, openrouter, githubModels, sambanova, mistral, cloudflare, nvidia, huggingface, cohere
+    // Any other server, local or hosted: the user enters the base URL.
+    case openaiCompatible
 
-    public var displayName: String {
+    /// The service's own name, used in error messages.
+    public var serviceName: String {
         switch self {
         case .gemini: return "Google Gemini"
         case .anthropic: return "Anthropic Claude"
         case .openai: return "OpenAI"
-        case .openaiCompatible: return "OpenAI-compatible (Ollama, LM Studio, OpenRouter)"
+        case .groq: return "Groq"
+        case .openrouter: return "OpenRouter"
+        case .githubModels: return "GitHub Models"
+        case .sambanova: return "SambaNova"
+        case .mistral: return "Mistral"
+        case .cloudflare: return "Cloudflare Workers AI"
+        case .nvidia: return "NVIDIA"
+        case .huggingface: return "Hugging Face"
+        case .cohere: return "Cohere"
+        case .openaiCompatible: return "The model server"
         }
     }
 
-    public var defaultModel: String {
+    public var displayName: String {
         switch self {
-        case .gemini: return GeminiAPI.defaultModel
-        case .anthropic: return "claude-sonnet-5-6"
-        case .openai: return "gpt-5.1"
-        case .openaiCompatible: return "llama3.2-vision"
+        case .openaiCompatible: return "OpenAI-compatible (Ollama, LM Studio, other)"
+        case .gemini, .groq, .openrouter, .githubModels, .sambanova, .mistral, .cloudflare, .nvidia, .huggingface, .cohere:
+            return "\(serviceName) (free tier)"
+        case .anthropic, .openai: return serviceName
+        }
+    }
+
+    public var defaultModel: String { suggestedModels[0] }
+
+    /// Models known to accept images, best first. Services rename models often; the model field takes any id.
+    public var suggestedModels: [String] {
+        switch self {
+        case .gemini: return [GeminiAPI.defaultModel, "gemini-2.5-flash", "gemini-2.5-flash-lite"]
+        case .anthropic: return ["claude-sonnet-5-6", "claude-haiku-5-5", "claude-opus-5-6"]
+        case .openai: return ["gpt-5.1", "gpt-4.1-mini"]
+        case .groq: return ["meta-llama/llama-4-scout-17b-16e-instruct", "meta-llama/llama-4-maverick-17b-128e-instruct"]
+        case .openrouter: return ["qwen/qwen2.5-vl-72b-instruct:free", "meta-llama/llama-4-maverick:free", "google/gemma-3-27b-it:free"]
+        case .githubModels: return ["openai/gpt-4.1-mini", "openai/gpt-4.1", "openai/gpt-4o"]
+        case .sambanova: return ["Llama-4-Maverick-17B-128E-Instruct"]
+        case .mistral: return ["mistral-small-latest", "pixtral-12b-2409", "pixtral-large-latest"]
+        case .cloudflare: return ["@cf/meta/llama-4-scout-17b-16e-instruct", "@cf/meta/llama-3.2-11b-vision-instruct"]
+        case .nvidia: return ["meta/llama-4-maverick-17b-128e-instruct", "meta/llama-4-scout-17b-16e-instruct"]
+        case .huggingface: return ["Qwen/Qwen2.5-VL-7B-Instruct", "Qwen/Qwen2.5-VL-72B-Instruct"]
+        case .cohere: return ["c4ai-aya-vision-32b", "c4ai-aya-vision-8b"]
+        case .openaiCompatible: return ["qwen2.5vl:3b", "gemma3:4b", "llama3.2-vision"]
         }
     }
 
@@ -27,22 +63,61 @@ public enum LLMProvider: String, CaseIterable, Sendable {
         case .gemini: return GeminiAPI.base
         case .anthropic: return "https://api.anthropic.com/v1"
         case .openai: return "https://api.openai.com/v1"
+        case .groq: return "https://api.groq.com/openai/v1"
+        case .openrouter: return "https://openrouter.ai/api/v1"
+        case .githubModels: return "https://models.github.ai/inference"
+        case .sambanova: return "https://api.sambanova.ai/v1"
+        case .mistral: return "https://api.mistral.ai/v1"
+        case .cloudflare: return "https://api.cloudflare.com/client/v4/accounts/\(Self.accountPlaceholder)/ai/v1"
+        case .nvidia: return "https://integrate.api.nvidia.com/v1"
+        case .huggingface: return "https://router.huggingface.co/v1"
+        case .cohere: return "https://api.cohere.ai/compatibility/v1"
         case .openaiCompatible: return "http://localhost:11434/v1"  // Ollama
+        }
+    }
+
+    /// Stands in for the user's Cloudflare account id until they replace it.
+    public static let accountPlaceholder = "ACCOUNT_ID"
+
+    /// Where to get a key, shown as a link next to the key field.
+    public var keyPage: String? {
+        switch self {
+        case .gemini: return "https://aistudio.google.com/apikey"
+        case .anthropic: return "https://console.anthropic.com/settings/keys"
+        case .openai: return "https://platform.openai.com/api-keys"
+        case .groq: return "https://console.groq.com/keys"
+        case .openrouter: return "https://openrouter.ai/settings/keys"
+        case .githubModels: return "https://github.com/settings/personal-access-tokens"
+        case .sambanova: return "https://cloud.sambanova.ai/apis"
+        case .mistral: return "https://console.mistral.ai/api-keys"
+        case .cloudflare: return "https://dash.cloudflare.com/profile/api-tokens"
+        case .nvidia: return "https://build.nvidia.com"
+        case .huggingface: return "https://huggingface.co/settings/tokens"
+        case .cohere: return "https://dashboard.cohere.com/api-keys"
+        case .openaiCompatible: return nil
         }
     }
 
     /// Local servers usually need none; a key is still sent if one is saved.
     public var needsKey: Bool { self != .openaiCompatible }
+
+    /// True for every provider reached through the OpenAI Chat Completions API.
+    public var usesChatCompletions: Bool { self != .gemini && self != .anthropic }
+
+    /// The user edits the base URL: any server address, or a URL with their account id in it.
+    public var editableBaseURL: Bool { self == .openaiCompatible || self == .cloudflare }
 }
 
 public enum ProviderError: Error, LocalizedError, Equatable {
     case badBaseURL
+    case accountIDMissing
     case http(String, Int, String)
     case api(String, String)
 
     public var errorDescription: String? {
         switch self {
         case .badBaseURL: return "The base URL in Settings isn't a valid http(s) address."
+        case .accountIDMissing: return "Put your account id in place of \(LLMProvider.accountPlaceholder) in the base URL in Settings."
         case .http(let who, let code, let msg): return "\(who) answered HTTP \(code): \(msg)"
         case .api(let who, let msg): return "\(who) error: \(msg)"
         }
@@ -56,6 +131,7 @@ public enum ProviderSupport {
         var b = base.trimmingCharacters(in: .whitespacesAndNewlines)
         if b.isEmpty { b = provider.defaultBaseURL }
         while b.hasSuffix("/") { b.removeLast() }
+        if b.contains(LLMProvider.accountPlaceholder) { throw ProviderError.accountIDMissing }
         guard let url = URL(string: "\(b)/\(path)"), let scheme = url.scheme?.lowercased(),
               scheme == "http" || scheme == "https", url.host != nil else {
             throw ProviderError.badBaseURL
@@ -163,5 +239,12 @@ public enum OpenAIChatAPI {
         let choice = (obj["choices"] as? [[String: Any]])?.first
         guard let text = (choice?["delta"] as? [String: Any])?["content"] as? String, !text.isEmpty else { return [] }
         return [text]
+    }
+
+    /// Model ids from `GET /models`: `{"data": [{"id": ...}]}`, or a bare array as GitHub Models answers.
+    public static func modelIDs(fromListResponse data: Data) -> [String] {
+        guard let any = try? JSONSerialization.jsonObject(with: data) else { return [] }
+        let items = (any as? [String: Any])?["data"] as? [[String: Any]] ?? (any as? [[String: Any]]) ?? []
+        return Array(Set(items.compactMap { $0["id"] as? String })).sorted()
     }
 }

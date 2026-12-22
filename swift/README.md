@@ -12,12 +12,23 @@ Pick one under Settings › AI model. The model must accept images, because ever
 
 | Provider | Default model | Setup |
 |---|---|---|
-| Google Gemini | `gemini-3-flash-preview` | API key |
+| Google Gemini (free tier) | `gemini-3-flash-preview` | API key; `gemini-2.5-flash-lite` has the highest free limits |
 | Anthropic Claude | `claude-sonnet-5-6` | API key |
 | OpenAI | `gpt-5.1` | API key |
-| OpenAI-compatible | `llama3.2-vision` | Base URL; key only if the server asks for one |
+| Groq (free tier) | `meta-llama/llama-4-scout-17b-16e-instruct` | API key |
+| OpenRouter (free tier) | `qwen/qwen2.5-vl-72b-instruct:free` | API key; free models end in `:free` |
+| GitHub Models (free tier) | `openai/gpt-4.1-mini` | GitHub token with the Models permission |
+| SambaNova (free tier) | `Llama-4-Maverick-17B-128E-Instruct` | API key |
+| Mistral (free tier) | `mistral-small-latest` | API key |
+| Cloudflare Workers AI (free tier) | `@cf/meta/llama-4-scout-17b-16e-instruct` | API token; put your account id in the base URL |
+| NVIDIA (free tier) | `meta/llama-4-maverick-17b-128e-instruct` | API key (free starting credits) |
+| Hugging Face (free tier) | `Qwen/Qwen2.5-VL-7B-Instruct` | Access token |
+| Cohere (free tier) | `c4ai-aya-vision-32b` | Trial key |
+| OpenAI-compatible | `qwen2.5vl:3b` | Base URL; key only if the server asks for one |
 
-Base URLs for the last row: Ollama `http://localhost:11434/v1` (run `ollama pull llama3.2-vision` first), LM Studio `http://localhost:1234/v1`, OpenRouter `https://openrouter.ai/api/v1`. Plain `http` works for local addresses only.
+Each provider keeps its own key (in the Keychain), model and base URL. Settings has a "Get a key" link, a Suggested menu of models that accept images, and "Check key and list models". Free-tier limits and model names change often; if a model is not found, pick one from the list.
+
+Base URLs for the last row: Ollama `http://localhost:11434/v1` (run `ollama pull qwen2.5vl:3b` first), LM Studio `http://localhost:1234/v1`. Plain `http` works for local addresses only.
 
 ## What's new in 2.0
 - Hands-free voice with auto on and off, and an optional wake word.

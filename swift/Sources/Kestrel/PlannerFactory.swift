@@ -10,10 +10,10 @@ enum PlannerFactory {
             return GeminiClient(model: model, apiKey: key)
         case .anthropic:
             return AnthropicClient(model: model, apiKey: key, baseURL: provider.defaultBaseURL)
-        case .openai:
-            return OpenAIClient(provider: provider, model: model, apiKey: key, baseURL: provider.defaultBaseURL)
-        case .openaiCompatible:
-            return OpenAIClient(provider: provider, model: model, apiKey: key, baseURL: baseURL)
+        default:
+            // Every other provider speaks the OpenAI Chat Completions API.
+            return OpenAIClient(provider: provider, model: model, apiKey: key,
+                                baseURL: provider.editableBaseURL ? baseURL : provider.defaultBaseURL)
         }
     }
 }

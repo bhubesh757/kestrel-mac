@@ -25,13 +25,16 @@ final class AppState: ObservableObject {
         didSet {
             defaults.set(provider.rawValue, forKey: "provider")
             model = Self.storedModel(provider, defaults)
+            baseURL = Self.storedBaseURL(provider, defaults)
             hasKey = Keychain.read(for: provider) != nil
         }
     }
     /// Model id for the selected provider; each provider remembers its own.
     @Published var model: String { didSet { defaults.set(model, forKey: "model.\(provider.rawValue)") } }
-    /// Server address, used by the OpenAI-compatible provider only.
-    @Published var baseURL: String { didSet { defaults.set(baseURL, forKey: "baseURL") } }
+    /// Server address for providers whose base URL the user edits; each remembers its own.
+    @Published var baseURL: String {
+        didSet { if provider.editableBaseURL { defaults.set(baseURL, forKey: "baseURL.\(provider.rawValue)") } }
+    }
     /// True when the selected provider has what it needs to be called.
     var keyReady: Bool { hasKey || !provider.needsKey }
     /// "" picks the best installed voice.
@@ -76,7 +79,7 @@ final class AppState: ObservableObject {
         let savedProvider = LLMProvider(rawValue: d.string(forKey: "provider") ?? "") ?? .gemini
         provider = savedProvider
         model = Self.storedModel(savedProvider, d)
-        baseURL = d.string(forKey: "baseURL") ?? LLMProvider.openaiCompatible.defaultBaseURL
+        baseURL = Self.storedBaseURL(savedProvider, d)
         voiceIdentifier = d.string(forKey: "voiceIdentifier") ?? ""
         let rate = (d.object(forKey: "speechRate") as? NSNumber)?.floatValue ?? AVSpeechUtteranceDefaultSpeechRate
         speechRate = min(max(rate, 0.35), 0.6)
@@ -97,6 +100,13 @@ final class AppState: ObservableObject {
         // Before 2.1 the only model setting was Gemini's, under "model".
         if provider == .gemini, let old = defaults.string(forKey: "model") { return old }
         return provider.defaultModel
+    }
+
+    private static func storedBaseURL(_ provider: LLMProvider, _ defaults: UserDefaults) -> String {
+        if let saved = defaults.string(forKey: "baseURL.\(provider.rawValue)") { return saved }
+        // Before 2.2 the only base URL setting was the OpenAI-compatible one, under "baseURL".
+        if provider == .openaiCompatible, let old = defaults.string(forKey: "baseURL") { return old }
+        return provider.defaultBaseURL
     }
 
     func start() {
@@ -156,7 +166,7 @@ final class AppState: ObservableObject {
         guard !text.isEmpty, !isRunning else { return }
         let key = Keychain.read(for: provider) ?? ""
         guard !provider.needsKey || !key.isEmpty else {
-            messages.append(ChatMessage(kind: .error, text: "Add your \(provider.displayName) API key in Settings (⌘,) first."))
+            messages.append(ChatMessage(kind: .error, text: "Add your \(provider.serviceName) API key in Settings (⌘,) first."))
             showSetup = true
             return
         }
