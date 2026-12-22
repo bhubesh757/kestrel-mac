@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import Foundation
 import KestrelCore
 import SwiftUI
@@ -20,7 +21,22 @@ final class AppState: ObservableObject {
     @Published private(set) var hasKey = false
     @Published var showSetup = false
 
-    @Published var model: String { didSet { defaults.set(model, forKey: "model") } }
+    @Published var provider: LLMProvider {
+        didSet {
+            defaults.set(provider.rawValue, forKey: "provider")
+            model = Self.storedModel(provider, defaults)
+            hasKey = Keychain.read(for: provider) != nil
+        }
+    }
+    /// Model id for the selected provider; each provider remembers its own.
+    @Published var model: String { didSet { defaults.set(model, forKey: "model.\(provider.rawValue)") } }
+    /// Server address, used by the OpenAI-compatible provider only.
+    @Published var baseURL: String { didSet { defaults.set(baseURL, forKey: "baseURL") } }
+    /// True when the selected provider has what it needs to be called.
+    var keyReady: Bool { hasKey || !provider.needsKey }
+    /// "" picks the best installed voice.
+    @Published var voiceIdentifier: String { didSet { defaults.set(voiceIdentifier, forKey: "voiceIdentifier") } }
+    @Published var speechRate: Float { didSet { defaults.set(speechRate, forKey: "speechRate") } }
     @Published var maxSteps: Int { didSet { defaults.set(maxSteps, forKey: "maxSteps") } }
     @Published var speakReplies: Bool { didSet { defaults.set(speakReplies, forKey: "speakReplies") } }
     @Published var speechLocale: String { didSet { defaults.set(speechLocale, forKey: "speechLocale") } }
@@ -57,7 +73,13 @@ final class AppState: ObservableObject {
 
     init() {
         let d = UserDefaults.standard
-        model = d.string(forKey: "model") ?? GeminiAPI.defaultModel
+        let savedProvider = LLMProvider(rawValue: d.string(forKey: "provider") ?? "") ?? .gemini
+        provider = savedProvider
+        model = Self.storedModel(savedProvider, d)
+        baseURL = d.string(forKey: "baseURL") ?? LLMProvider.openaiCompatible.defaultBaseURL
+        voiceIdentifier = d.string(forKey: "voiceIdentifier") ?? ""
+        let rate = (d.object(forKey: "speechRate") as? NSNumber)?.floatValue ?? AVSpeechUtteranceDefaultSpeechRate
+        speechRate = min(max(rate, 0.35), 0.6)
         let steps = d.integer(forKey: "maxSteps")
         maxSteps = steps == 0 ? 25 : steps
         speakReplies = d.object(forKey: "speakReplies") as? Bool ?? false
@@ -70,15 +92,22 @@ final class AppState: ObservableObject {
         memory = d.stringArray(forKey: "memory") ?? []
     }
 
+    private static func storedModel(_ provider: LLMProvider, _ defaults: UserDefaults) -> String {
+        if let saved = defaults.string(forKey: "model.\(provider.rawValue)") { return saved }
+        // Before 2.1 the only model setting was Gemini's, under "model".
+        if provider == .gemini, let old = defaults.string(forKey: "model") { return old }
+        return provider.defaultModel
+    }
+
     func start() {
         guard !started else { return }
         started = true
         escape.onSingle = { OverlayController.shared.clear() }
         escape.onDouble = { [weak self] in self?.stop() }
         escape.install()
-        hasKey = Keychain.read() != nil
+        hasKey = Keychain.read(for: provider) != nil
         permissions.refresh()
-        showSetup = !permissions.allRequiredGranted || !hasKey
+        showSetup = !permissions.allRequiredGranted || !keyReady
         hotkeys.onTalk = { [weak self] pressed in
             guard let self else { return }
             if pressed { self.startListening() } else { Task { await self.stopListeningAndSend() } }
@@ -104,13 +133,13 @@ final class AppState: ObservableObject {
     // MARK: Key
 
     func saveKey(_ key: String) -> Bool {
-        let ok = Keychain.save(key)
-        hasKey = Keychain.read() != nil
+        let ok = Keychain.save(key, for: provider)
+        hasKey = Keychain.read(for: provider) != nil
         return ok
     }
 
     func removeKey() {
-        Keychain.delete()
+        Keychain.delete(for: provider)
         hasKey = false
     }
 
@@ -125,8 +154,9 @@ final class AppState: ObservableObject {
     func send(_ raw: String) {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !isRunning else { return }
-        guard let key = Keychain.read(), !key.isEmpty else {
-            messages.append(ChatMessage(kind: .error, text: "Add your Gemini API key in Settings (⌘,) first."))
+        let key = Keychain.read(for: provider) ?? ""
+        guard !provider.needsKey || !key.isEmpty else {
+            messages.append(ChatMessage(kind: .error, text: "Add your \(provider.displayName) API key in Settings (⌘,) first."))
             showSetup = true
             return
         }
@@ -141,7 +171,8 @@ final class AppState: ObservableObject {
                                  languageHint: languageName(speechLocale),
                                  installedApps: AppCatalog.names(), mode: mode,
                                  customInstructions: customInstructions, memory: memory)
-        let agent = Agent(model: GeminiClient(model: model, apiKey: key), desktop: desktop,
+        let planner = PlannerFactory.make(provider: provider, model: model, key: key, baseURL: baseURL)
+        let agent = Agent(model: planner, desktop: desktop,
                           confirmer: AlertConfirmer(state: self), observer: UIObserver(state: self), config: config)
         self.agent = agent
         isRunning = true
@@ -399,7 +430,13 @@ final class AppState: ObservableObject {
     /// Speaks text; in hands-free mode the mic pauses meanwhile so Kestrel never hears itself.
     private func speakAloud(_ text: String) {
         if handsFree { listener.suspend() }
-        speaker.speak(text, localeID: speechLocale)
+        speaker.speak(text, localeID: speechLocale, voiceIdentifier: voiceIdentifier, rate: speechRate)
+    }
+
+    func previewVoice() {
+        // Not while something is being said: a cancelled utterance would unpause the mic too early.
+        guard !speaker.isSpeaking else { return }
+        speakAloud("Hi, I'm Kestrel.")
     }
 
     private func handleUtterance(_ raw: String) {

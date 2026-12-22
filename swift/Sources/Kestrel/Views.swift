@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import KestrelCore
 import SwiftUI
 
@@ -13,7 +14,7 @@ struct ChatView: View {
         VStack(spacing: 0) {
             header
             Divider()
-            if !permissions.allRequiredGranted || !state.hasKey {
+            if !permissions.allRequiredGranted || !state.keyReady {
                 setupBanner
             }
             messageList
@@ -52,7 +53,7 @@ struct ChatView: View {
     private var setupBanner: some View {
         HStack {
             Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
-            Text(state.hasKey ? "Kestrel needs a couple of permissions." : "Add your Gemini key and permissions to start.")
+            Text(state.keyReady ? "Kestrel needs a couple of permissions." : "Add your API key and permissions to start.")
                 .font(.callout)
             Spacer()
             Button("Set up") { state.showSetup = true }
@@ -277,6 +278,28 @@ struct PermissionRows: View {
     }
 }
 
+/// Provider, key, model and server address. Used by the setup sheet and Settings.
+struct ProviderEditor: View {
+    @EnvironmentObject var state: AppState
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Picker("Provider", selection: $state.provider) {
+                ForEach(LLMProvider.allCases, id: \.self) { Text($0.displayName).tag($0) }
+            }
+            .disabled(state.isRunning)
+            if state.provider == .openaiCompatible {
+                TextField("Base URL", text: $state.baseURL)
+            }
+            // A new provider gets a fresh editor, so a typed key can't be saved under the wrong one.
+            KeyEditor().id(state.provider)
+            TextField("Model id", text: $state.model)
+            Text("Default \(state.provider.defaultModel). The model must accept images.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+}
+
 struct KeyEditor: View {
     @EnvironmentObject var state: AppState
     @State private var keyText = ""
@@ -287,7 +310,9 @@ struct KeyEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                SecureField(state.hasKey ? "Key saved in Keychain (paste to replace)" : "Paste your Gemini API key", text: $keyText)
+                SecureField(state.hasKey ? "Key saved in Keychain (paste to replace)"
+                            : (state.provider.needsKey ? "Paste your API key" : "API key (optional for local servers)"),
+                            text: $keyText)
                 Button("Save") {
                     message = state.saveKey(keyText) ? "Saved to your Keychain." : "Couldn't save to the Keychain."
                     keyText = ""
@@ -295,8 +320,10 @@ struct KeyEditor: View {
                 .disabled(keyText.isEmpty)
             }
             HStack {
-                Button(checking ? "Checking…" : "Check key and list models") { Task { await check() } }
-                    .disabled(!state.hasKey || checking)
+                if state.provider == .gemini {
+                    Button(checking ? "Checking…" : "Check key and list models") { Task { await check() } }
+                        .disabled(!state.hasKey || checking)
+                }
                 if state.hasKey { Button("Remove key", role: .destructive) { state.removeKey(); models = [] } }
             }
             if !models.isEmpty {
@@ -310,7 +337,7 @@ struct KeyEditor: View {
     }
 
     private func check() async {
-        guard let key = Keychain.read() else { return }
+        guard let key = Keychain.read(for: .gemini) else { return }
         checking = true
         defer { checking = false }
         do {
@@ -330,10 +357,10 @@ struct SetupSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Set up Kestrel").font(.title2.bold())
-            GroupBox("1. Gemini API key") { KeyEditor().padding(4) }
+            GroupBox("1. AI model") { ProviderEditor().padding(4) }
             GroupBox("2. Permissions") { PermissionRows(permissions: permissions).padding(4) }
             HStack {
-                Text("Your key stays in the macOS Keychain. Screenshots go only to Google's Gemini API.")
+                Text("Your key stays in the macOS Keychain. Screenshots go only to the provider you pick here.")
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
@@ -350,11 +377,8 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
-            Section("Gemini") {
-                KeyEditor()
-                TextField("Model id", text: $state.model)
-                Text("Default \(GeminiAPI.defaultModel). Use “Check key” to pick a newer one.")
-                    .font(.caption).foregroundStyle(.secondary)
+            Section("AI model") {
+                ProviderEditor()
             }
             Section("Agent") {
                 Stepper("Step limit per task: \(state.maxSteps)", value: $state.maxSteps, in: 5...100, step: 5)
@@ -402,6 +426,7 @@ struct SettingsView: View {
             Section("Voice") {
                 TextField("Speech language (e.g. en-IN, ta-IN)", text: $state.speechLocale)
                 Toggle("Speak replies aloud", isOn: $state.speakReplies)
+                VoiceEditor()
                 Toggle("Hands-free voice (mic turns on and off by itself)", isOn: Binding(
                     get: { state.handsFree }, set: { state.setHandsFree($0) }))
                 Toggle("Require wake word", isOn: $state.wakeWordRequired)
@@ -421,6 +446,31 @@ struct SettingsView: View {
         }
         .formStyle(.grouped)
         .frame(width: 520, height: 620)
+    }
+}
+
+/// Spoken-reply voice and speed.
+struct VoiceEditor: View {
+    @EnvironmentObject var state: AppState
+    @State private var voices: [AVSpeechSynthesisVoice] = []
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Picker("Voice", selection: Binding(
+                get: { voices.contains { $0.identifier == state.voiceIdentifier } ? state.voiceIdentifier : "" },
+                set: { state.voiceIdentifier = $0 })) {
+                Text("Automatic (best installed)").tag("")
+                ForEach(voices, id: \.identifier) { Text(Speaker.label($0)).tag($0.identifier) }
+            }
+            HStack {
+                Slider(value: $state.speechRate, in: 0.35...0.6) { Text("Speaking rate") }
+                Button("Preview") { state.previewVoice() }
+            }
+            Text("Download better voices in System Settings › Accessibility › Spoken Content › System Voice › Manage Voices")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .onAppear { voices = Speaker.voices(localeID: state.speechLocale) }
+        .onChange(of: state.speechLocale) { voices = Speaker.voices(localeID: state.speechLocale) }
     }
 }
 

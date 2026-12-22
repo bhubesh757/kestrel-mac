@@ -2,15 +2,16 @@
 
 Kestrel is a Mac app that acts on your screen for you. This page says what leaves your Mac and what stays on it.
 
-## What is sent to Google Gemini
+## What is sent to your model provider
+You pick the provider: Google Gemini (the default), Anthropic Claude, OpenAI, or an OpenAI-compatible server at an address you set.
 - For each step of a task: a screenshot of your main display (Kestrel's own windows are left out), the frontmost app's name, and the text of its accessibility elements (button and field labels, with values where macOS provides them).
 - The text of your task and the recent chat messages Kestrel uses for context.
 - Your custom instructions and memory entries, if you have set any.
 - The list of installed app names, so Kestrel can open them by name.
-- Requests go directly from your Mac to the Gemini API, using your own API key. Google handles them under its own terms for the Gemini API.
+- Requests go directly from your Mac to that provider, using your own API key. The provider handles them under its own terms. With a local server such as Ollama or LM Studio, they stay on your Mac.
 
 ## What stays on your Mac
-- Your Gemini API key is stored in the macOS login Keychain. It is never written to files, logs or preferences.
+- Your API keys are stored in the macOS login Keychain. They are never written to files, logs or preferences.
 - Chat history, memory, settings and the app list stay on your Mac.
 - Kestrel has no server of its own. Nothing you do is stored or collected by Kestrel's authors.
 
@@ -20,7 +21,7 @@ Kestrel is a Mac app that acts on your screen for you. This page says what leave
 - Spoken replies use the system voice on your Mac.
 
 ## Permissions
-- Screen Recording lets Kestrel take the screenshots it sends to Gemini.
+- Screen Recording lets Kestrel take the screenshots it sends to the model.
 - Accessibility lets Kestrel read element names and click or type for you.
 - Microphone and Speech Recognition are used only for voice input.
 - Automation (Apple Events) lets Kestrel control other apps when you ask it to.

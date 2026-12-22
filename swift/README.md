@@ -1,11 +1,23 @@
 # Kestrel for Mac (Swift, native app)
 
-A menu-bar + chat-window app that does tasks on your Mac from your voice or typed chat, using your Gemini API key. Design follows freefall (MIT): the model writes one command per line, each line runs as soon as it arrives, every action passes a safety gate, then a fresh screenshot starts the next step.
+A menu-bar + chat-window app that does tasks on your Mac from your voice or typed chat, using Gemini, Claude, OpenAI or a local model. Design follows freefall (MIT): the model writes one command per line, each line runs as soon as it arrives, every action passes a safety gate, then a fresh screenshot starts the next step.
 
 ## Needs
 - macOS 14 Sonoma or newer, Apple Silicon or Intel
 - Xcode 15 or newer (from the App Store), opened once so it finishes installing
-- A Gemini API key from Google AI Studio
+- An API key for Gemini (Google AI Studio), Claude (Anthropic) or OpenAI, or a local OpenAI-compatible server
+
+## Model providers
+Pick one under Settings › AI model. The model must accept images, because every step sends a screenshot.
+
+| Provider | Default model | Setup |
+|---|---|---|
+| Google Gemini | `gemini-3-flash-preview` | API key |
+| Anthropic Claude | `claude-sonnet-5-6` | API key |
+| OpenAI | `gpt-5.1` | API key |
+| OpenAI-compatible | `llama3.2-vision` | Base URL; key only if the server asks for one |
+
+Base URLs for the last row: Ollama `http://localhost:11434/v1` (run `ollama pull llama3.2-vision` first), LM Studio `http://localhost:1234/v1`, OpenRouter `https://openrouter.ai/api/v1`. Plain `http` works for local addresses only.
 
 ## What's new in 2.0
 - Hands-free voice with auto on and off, and an optional wake word.
@@ -35,7 +47,7 @@ To build a DMG: `./scripts/make_dmg.sh` (writes `build/Kestrel.dmg`; set `NOTARY
    ```bash
    swift test
    ```
-   Expect: `Executed 60 tests, with 0 failures`.
+   Expect: 0 failures.
 3. Build the app bundle:
    ```bash
    ./scripts/build_app.sh
@@ -63,8 +75,8 @@ To build a DMG: `./scripts/make_dmg.sh` (writes `build/Kestrel.dmg`; set `NOTARY
 - Your key is kept only in the login Keychain and redacted from error messages.
 
 ## Layout
-- `Sources/KestrelCore` — platform-neutral logic: `Commands.swift` (grammar), `SafetyGate.swift`, `Prompt.swift` (system prompt, per-step context, line splitter), `Gemini.swift` (REST payloads, SSE parsing), `Agent.swift` (harness loop).
-- `Sources/Kestrel` — the app: SwiftUI views, `MacDesktop.swift` (ScreenCaptureKit + Accessibility), `Input.swift` (CGEvent mouse/keys, app opener), `Voice.swift` (Speech framework, hotkeys), `Permissions.swift`, `Keychain.swift`, `GeminiClient.swift`.
+- `Sources/KestrelCore` — platform-neutral logic: `Commands.swift` (grammar), `SafetyGate.swift`, `Prompt.swift` (system prompt, per-step context, line splitter), `Gemini.swift` and `Providers.swift` (REST payloads, SSE parsing), `Agent.swift` (harness loop).
+- `Sources/Kestrel` — the app: SwiftUI views, `MacDesktop.swift` (ScreenCaptureKit + Accessibility), `Input.swift` (CGEvent mouse/keys, app opener), `Voice.swift` (Speech framework, hotkeys), `Permissions.swift`, `Keychain.swift`, `GeminiClient.swift`, `AnthropicClient.swift`, `OpenAIClient.swift`, `PlannerFactory.swift`.
 
 ## Known limits
 - Main display only. Kestrel's own windows are left out of screenshots.

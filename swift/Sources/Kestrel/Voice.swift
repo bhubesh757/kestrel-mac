@@ -354,9 +354,59 @@ final class Speaker {
         if pending == 0 { onFinished?() }
     }
 
-    func speak(_ text: String, localeID: String) {
+    /// Installed voices for the language of `localeID`, best quality first.
+    nonisolated static func voices(localeID: String) -> [AVSpeechSynthesisVoice] {
+        let code = languageCode(localeID)
+        return AVSpeechSynthesisVoice.speechVoices()
+            .filter { languageCode($0.language) == code }
+            .sorted { a, b in
+                let qa = rank(a.quality), qb = rank(b.quality)
+                return qa != qb ? qa > qb : a.name < b.name
+            }
+    }
+
+    nonisolated static func label(_ voice: AVSpeechSynthesisVoice) -> String {
+        let quality: String
+        switch voice.quality {
+        case .premium: quality = " (Premium)"
+        case .enhanced: quality = " (Enhanced)"
+        default: quality = ""
+        }
+        return "\(voice.name), \(voice.language)\(quality)"
+    }
+
+    nonisolated private static func rank(_ quality: AVSpeechSynthesisVoiceQuality) -> Int {
+        switch quality {
+        case .premium: return 2
+        case .enhanced: return 1
+        default: return 0
+        }
+    }
+
+    nonisolated private static func languageCode(_ id: String) -> String {
+        String(id.prefix { $0 != "-" && $0 != "_" }).lowercased()
+    }
+
+    /// The user's pick if it fits the language, else a premium or enhanced voice (own region first),
+    /// else the system's default voice for the locale.
+    nonisolated private static func voice(localeID: String, identifier: String) -> AVSpeechSynthesisVoice? {
+        if !identifier.isEmpty, let picked = AVSpeechSynthesisVoice(identifier: identifier),
+           localeID.isEmpty || languageCode(picked.language) == languageCode(localeID) {
+            return picked
+        }
+        guard !localeID.isEmpty else { return nil }
+        let tag = String(localeID.replacingOccurrences(of: "_", with: "-").prefix { $0 != "@" })
+        let good = voices(localeID: tag).filter { rank($0.quality) > 0 }
+        return good.first { $0.language.caseInsensitiveCompare(tag) == .orderedSame }
+            ?? good.first
+            ?? AVSpeechSynthesisVoice(language: tag)
+    }
+
+    func speak(_ text: String, localeID: String, voiceIdentifier: String = "",
+               rate: Float = AVSpeechUtteranceDefaultSpeechRate) {
         let u = AVSpeechUtterance(string: text)
-        if !localeID.isEmpty { u.voice = AVSpeechSynthesisVoice(language: localeID.replacingOccurrences(of: "_", with: "-")) }
+        u.voice = Self.voice(localeID: localeID, identifier: voiceIdentifier)
+        u.rate = rate
         pending += 1
         synth.speak(u)
     }

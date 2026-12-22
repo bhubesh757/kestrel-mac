@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.1.0
+
+- More model providers: Claude, OpenAI, and any OpenAI-compatible server (Ollama, LM Studio, OpenRouter), besides Gemini. Each keeps its own key and model.
+- Natural voices: spoken replies use the best installed Premium or Enhanced voice.
+- Voice picker, speaking rate and Preview in Settings.
+
 ## 2.0.0
 
 - Hands-free voice: Kestrel listens continuously, starts when you speak and sends when you pause. Turn it on or off with ⌃Space.
