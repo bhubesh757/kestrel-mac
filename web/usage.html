@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; object-src 'none'">
+  <meta name="referrer" content="no-referrer">
+  <title>Kestrel usage guide: install, voice, guide mode, AI providers</title>
+  <meta name="description" content="How to install Kestrel 2.1 for Mac, talk to it hands-free, switch between Guide and Act, and pick Gemini, Claude, OpenAI or a local model.">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header>
+    <nav class="nav wrap" aria-label="Main">
+      <a class="brand" href="index.html">Kestrel</a>
+      <ul>
+        <li><a href="index.html">Home</a></li>
+        <li><a href="#install">Install</a></li>
+        <li><a href="#voice">Voice</a></li>
+        <li><a href="#modes">Guide &amp; Act</a></li>
+        <li><a href="#providers">AI providers</a></li>
+        <li><a href="#examples">Examples</a></li>
+      </ul>
+    </nav>
+  </header>
+  <main id="main">
+    <section class="section" aria-labelledby="t-install" id="install">
+      <div class="wrap">
+        <h1 id="t-install">Using Kestrel 2.1</h1>
+        <p class="section-lede">Kestrel works on your Mac from your voice or typed chat. It looks at the screen, draws where to click, or does the clicking itself, and asks you before anything risky.</p>
+        <h2>1. Install</h2>
+        <ol class="steps">
+          <li>Download <strong>Kestrel.dmg</strong> from the <a href="https://github.com/bhubesh757/kestrel-mac/releases/latest">latest release</a>, open it and drag Kestrel to Applications.</li>
+          <li>The build is ad-hoc signed, so the first time, right-click Kestrel in Applications and choose <strong>Open</strong>.</li>
+          <li>In <strong>Set up Kestrel</strong>, pick an AI provider and paste its key (see <a href="#providers">AI providers</a>).</li>
+          <li>Press <strong>Allow</strong> for Accessibility, Screen Recording, Microphone, Speech Recognition and, for takeover detection, Input Monitoring. Then quit (⌘Q) and reopen Kestrel.</li>
+        </ol>
+        <p>Building from source instead: <code>cd swift &amp;&amp; ./scripts/build_app.sh &amp;&amp; open build/Kestrel.app</code> (needs Xcode 15+).</p>
+      </div>
+    </section>
+
+    <section class="section section-alt" aria-labelledby="t-voice" id="voice">
+      <div class="wrap">
+        <h2 id="t-voice">2. Talk to it</h2>
+        <table>
+          <thead><tr><th scope="col">Keys</th><th scope="col">What it does</th></tr></thead>
+          <tbody>
+            <tr><td><kbd>⌃</kbd> <kbd>Space</kbd></td><td>Hands-free on/off. The mic starts when you speak and sends after about a second of silence.</td></tr>
+            <tr><td><kbd>⌃</kbd> <kbd>⌥</kbd> <kbd>Space</kbd></td><td>Hold to talk, release to send.</td></tr>
+            <tr><td><kbd>⌘</kbd> <kbd>D</kbd></td><td>Switch between voice and typing in the chat window.</td></tr>
+            <tr><td><kbd>Esc</kbd></td><td>Clear Kestrel's drawings.</td></tr>
+            <tr><td><kbd>Esc</kbd> <kbd>Esc</kbd> (within 1 s)</td><td>Stop the task. <kbd>⌃</kbd> <kbd>⌥</kbd> <kbd>Esc</kbd> and saying “stop” also work.</td></tr>
+          </tbody>
+        </table>
+        <p>Say “stop” or “cancel” at any time. Turn on <em>Require wake word</em> in Settings to only react to sentences that start with “Kestrel …”. Under Settings › Voice, pick a natural (Premium or Enhanced) voice and its speed. Download more voices in System Settings › Accessibility › Spoken Content.</p>
+        <p>Moving the mouse or typing while Kestrel works means <strong>you took over</strong>, and it stops.</p>
+      </div>
+    </section>
+
+    <section class="section" aria-labelledby="t-modes" id="modes">
+      <div class="wrap">
+        <h2 id="t-modes">3. Guide or Act</h2>
+        <p><strong>Guide</strong>: Kestrel only points, draws boxes and arrows, and explains. It never clicks or types. Good for learning an app.</p>
+        <p><strong>Act</strong>: Kestrel moves its own cursor, clicks and types to finish the task, and asks before sending, deleting, paying, signing in or quitting apps.</p>
+        <p>Settings also has the action speed (Deliberate, Balanced, Fast), your custom instructions, and the memory list (things you asked it to remember), which you can edit or reset.</p>
+      </div>
+    </section>
+
+    <section class="section section-alt" aria-labelledby="t-prov" id="providers">
+      <div class="wrap">
+        <h2 id="t-prov">4. AI providers</h2>
+        <table>
+          <thead><tr><th scope="col">Provider</th><th scope="col">Key from</th><th scope="col">Default model</th></tr></thead>
+          <tbody>
+            <tr><td>Google Gemini</td><td>Google AI Studio</td><td><code>gemini-3-flash-preview</code></td></tr>
+            <tr><td>Anthropic Claude</td><td>console.anthropic.com</td><td><code>claude-sonnet-5-6</code></td></tr>
+            <tr><td>OpenAI</td><td>platform.openai.com</td><td><code>gpt-5.1</code></td></tr>
+            <tr><td>OpenAI-compatible (Ollama, LM Studio, OpenRouter)</td><td>none for local servers</td><td><code>llama3.2-vision</code> at <code>http://localhost:11434/v1</code></td></tr>
+          </tbody>
+        </table>
+        <p>Keys are kept in your macOS Keychain. Screenshots go only to the provider you pick, or stay on your Mac with a local model. The model must accept images.</p>
+      </div>
+    </section>
+
+    <section class="section" aria-labelledby="t-ex" id="examples">
+      <div class="wrap">
+        <h2 id="t-ex">5. Things to try</h2>
+        <ul>
+          <li>“Open Notes and make a note called Groceries with milk and eggs.”</li>
+          <li>“Show me where to turn on Night Shift.” (Guide)</li>
+          <li>“Open Safari and search for weather in Chennai.”</li>
+          <li>“Remember that my work email is in Outlook.”</li>
+          <li>“Make a new Pages document titled Weekly report.”</li>
+        </ul>
+        <p><a class="btn btn-primary" href="https://github.com/bhubesh757/kestrel-mac/releases/latest">Download Kestrel</a> <a class="btn btn-ghost" href="index.html#playground">Try the safety gate</a></p>
+      </div>
+    </section>
+  </main>
+  <footer class="wrap"><p>MIT licensed. Not affiliated with any AI vendor. <a href="https://github.com/bhubesh757/kestrel-mac">Source on GitHub</a>.</p></footer>
+</body>
+</html>
