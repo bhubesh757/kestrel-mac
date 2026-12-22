@@ -70,12 +70,27 @@ public enum Command: Equatable, Sendable {
     case ask(String)
     case note(String)
     case done(String)
+    // Guidance: drawn on the Kestrel overlay, never touches the Mac. Coordinates on the 0-1000 grid.
+    case point(x: Int, y: Int, label: String)
+    case box(x1: Int, y1: Int, x2: Int, y2: Int, label: String)
+    case arrow(x1: Int, y1: Int, x2: Int, y2: Int, label: String)
+    case clear
+    /// A fact the user's memory keeps across tasks.
+    case remember(String)
 
     /// Commands that act on the Mac (and so pass the safety gate).
     public var isAction: Bool {
         switch self {
-        case .say, .ask, .note, .done, .wait: return false
+        case .say, .ask, .note, .done, .wait, .point, .box, .arrow, .clear, .remember: return false
         default: return true
+        }
+    }
+
+    /// Non-mutating on-screen guidance (drawn by the overlay).
+    public var isGuidance: Bool {
+        switch self {
+        case .point, .box, .arrow, .clear: return true
+        default: return false
         }
     }
 
@@ -119,7 +134,16 @@ public enum Command: Equatable, Sendable {
         case .ask(let t): return "ask \(Quote.encode(t))"
         case .note(let t): return "note \(Quote.encode(t))"
         case .done(let t): return "done \(Quote.encode(t))"
+        case .point(let x, let y, let l): return "point \(x) \(y)" + Self.labelSuffix(l)
+        case .box(let a, let b, let c, let d, let l): return "box \(a) \(b) \(c) \(d)" + Self.labelSuffix(l)
+        case .arrow(let a, let b, let c, let d, let l): return "arrow \(a) \(b) \(c) \(d)" + Self.labelSuffix(l)
+        case .clear: return "clear"
+        case .remember(let t): return "remember \(Quote.encode(t))"
         }
+    }
+
+    private static func labelSuffix(_ l: String) -> String {
+        l.isEmpty ? "" : " " + Quote.encode(l)
     }
 }
 
@@ -145,9 +169,17 @@ public enum ParseResult: Equatable, Sendable {
     case invalid(String)
 }
 
+/// Carries a failed ParseResult through Result (ParseResult itself is not an Error).
+struct ParseError: Error {
+    let result: ParseResult
+    init(_ r: ParseResult) { result = r }
+}
+
 public enum CommandParser {
     public static let gridMax = 1000
     public static let maxTextLength = 2000
+    public static let maxMemoryLength = 300
+    public static let maxLabelLength = 80
 
     enum Token: Equatable {
         case word(String)
@@ -225,6 +257,30 @@ public enum CommandParser {
         case "wait":
             guard let p = ints(args, 1), (0...10_000).contains(p[0]) else { return .invalid("wait needs 0-10000 ms") }
             return .command(.wait(ms: p[0]))
+        case "point":
+            guard args.count >= 2, let p = ints(Array(args.prefix(2)), 2) else { return .invalid("point needs X Y \"label\"") }
+            if let bad = grid(p) { return bad }
+            switch label(Array(args.dropFirst(2))) {
+            case .failure(let e): return e.result
+            case .success(let l): return .command(.point(x: p[0], y: p[1], label: l))
+            }
+        case "box", "arrow":
+            guard args.count >= 4, let p = ints(Array(args.prefix(4)), 4) else { return .invalid("\(verb) needs X1 Y1 X2 Y2 \"label\"") }
+            if let bad = grid(p) { return bad }
+            switch label(Array(args.dropFirst(4))) {
+            case .failure(let e): return e.result
+            case .success(let l):
+                return .command(verb == "box" ? .box(x1: p[0], y1: p[1], x2: p[2], y2: p[3], label: l)
+                                : .arrow(x1: p[0], y1: p[1], x2: p[2], y2: p[3], label: l))
+            }
+        case "clear":
+            guard args.isEmpty else { return .invalid("clear takes no arguments") }
+            return .command(.clear)
+        case "remember":
+            guard args.count == 1, case .quoted(let t) = args[0] else { return .invalid("remember needs \"text\"") }
+            let trimmed = t.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, trimmed.count <= maxMemoryLength else { return .invalid("remember needs short text") }
+            return .command(.remember(trimmed))
         case "say", "ask", "note", "done":
             let t: String
             if args.isEmpty, verb == "done" {
@@ -303,6 +359,15 @@ public enum CommandParser {
 
     static func grid(_ values: [Int]) -> ParseResult? {
         values.allSatisfy { (0...gridMax).contains($0) } ? nil : .invalid("coordinates must be on the 0-1000 grid")
+    }
+
+    /// An optional quoted label after the coordinates.
+    static func label(_ rest: [Token]) -> Swift.Result<String, ParseError> {
+        if rest.isEmpty { return .success("") }
+        guard rest.count == 1, case .quoted(let q) = rest[0] else { return .failure(ParseError(.invalid("label must be one \"quoted\" string"))) }
+        let l = q.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard l.count <= maxLabelLength else { return .failure(ParseError(.invalid("label longer than \(maxLabelLength) characters"))) }
+        return .success(l)
     }
 
     static func text(_ t: String) -> ParseResult? {

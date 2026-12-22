@@ -16,14 +16,14 @@ Legend: [ ] open · [~] in progress · [x] done · owner = agent (model)
 - [x] A8 XCTests for VoiceActivity + command-word detection
 
 ## B. Skydive interaction layer — owner: interaction-agent (Sonnet)
-- [ ] B1 Guidance commands in grammar: `point x y "label"`, `box x1 y1 x2 y2 "label"`, `arrow x1 y1 x2 y2 "label"`, `clear` (+ parser/serializer tests)
-- [ ] B2 `Overlay.swift`: click-through, all-Spaces transparent window: Kestrel cursor (animated glide to target before each click), boxes/arrows/labels; never draws over secure text fields
-- [ ] B3 Modes: Guide (only draw + say; gate denies every mutating action) vs Act; setting + per-task switch
-- [ ] B4 Esc once clears drawings; Esc twice within 1s stops the agent (global + local monitor)
-- [ ] B5 User takeover: physical mouse/keyboard input (not Kestrel's tagged synthetic events) pauses the agent and reports "You took over"
-- [ ] B6 Action speed: Deliberate / Balanced / Fast (cursor glide + settle delays)
-- [ ] B7 Custom instructions + persistent memory (`remember "…"` command, editable/resettable list in Settings), both injected into the system prompt as user-owned data
-- [ ] B8 XCTests for grammar, gate in Guide mode, prompt contents
+- [x] B1 Guidance commands in grammar: `point x y "label"`, `box x1 y1 x2 y2 "label"`, `arrow x1 y1 x2 y2 "label"`, `clear` (+ parser/serializer tests)
+- [x] B2 `Overlay.swift`: click-through, all-Spaces transparent window: Kestrel cursor (animated glide to target before each click), boxes/arrows/labels; never draws over secure text fields
+- [x] B3 Modes: Guide (only draw + say; gate denies every mutating action) vs Act; setting + per-task switch
+- [x] B4 Esc once clears drawings; Esc twice within 1s stops the agent (global + local monitor)
+- [x] B5 User takeover: physical mouse/keyboard input (not Kestrel's tagged synthetic events) pauses the agent and reports "You took over"
+- [x] B6 Action speed: Deliberate / Balanced / Fast (cursor glide + settle delays)
+- [x] B7 Custom instructions + persistent memory (`remember "…"` command, editable/resettable list in Settings), both injected into the system prompt as user-owned data
+- [x] B8 XCTests for grammar, gate in Guide mode, prompt contents
 
 ## C. Platform, all-apps access, packaging — owner: platform-agent (Haiku)
 - [x] C1 `AppCatalog.swift`: index /Applications, /System/Applications(+Utilities), ~/Applications, Setapp; fuzzy match names; feed list of installed apps to the prompt via `AgentConfig.installedApps`

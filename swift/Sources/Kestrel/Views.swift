@@ -87,6 +87,15 @@ struct ChatView: View {
                 .onSubmit { state.sendDraft() }
                 .padding(8)
                 .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .textBackgroundColor)))
+            Picker("Mode", selection: $state.mode) {
+                Text("Guide").tag(AgentMode.guide)
+                Text("Act").tag(AgentMode.act)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(width: 104)
+            .disabled(state.isRunning)
+            .help("Guide: Kestrel only points, draws and talks. Act: Kestrel also clicks and types.")
             Button {
                 state.toggleListening()
             } label: {
@@ -222,6 +231,11 @@ struct HUDView: View {
     var body: some View {
         HStack(spacing: 10) {
             ProgressView().controlSize(.small)
+            if !hud.modeLabel.isEmpty {
+                Text(hud.modeLabel).font(.caption2.weight(.semibold))
+                    .padding(.horizontal, 6).padding(.vertical, 2)
+                    .background(Capsule().fill(Color.accentColor.opacity(0.25)))
+            }
             if listener.isHearing { LevelMeter(level: listener.level, active: true) }
             Text(listener.isHearing ? "“\(listener.transcript)”" : (hud.status.isEmpty ? "Working…" : hud.status))
                 .font(.callout).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
@@ -345,6 +359,44 @@ struct SettingsView: View {
             Section("Agent") {
                 Stepper("Step limit per task: \(state.maxSteps)", value: $state.maxSteps, in: 5...100, step: 5)
                 Text("Kestrel always asks before sending, deleting, paying, quitting apps or opening System Settings. It never types into password fields.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("Guidance and memory") {
+                Picker("Mode", selection: $state.mode) {
+                    Text("Guide (point and explain)").tag(AgentMode.guide)
+                    Text("Act (do it for me)").tag(AgentMode.act)
+                }
+                .pickerStyle(.segmented)
+                Picker("Action speed", selection: $state.actionSpeed) {
+                    Text("Deliberate").tag(ActionSpeed.deliberate)
+                    Text("Balanced").tag(ActionSpeed.balanced)
+                    Text("Fast").tag(ActionSpeed.fast)
+                }
+                .pickerStyle(.segmented)
+                Text("Guide mode never clicks or types: it draws on your screen and tells you what to do. Esc clears drawings; press Esc twice to stop. Touching the mouse or keyboard while Kestrel acts stops it.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Text("Custom instructions").font(.subheadline)
+                TextEditor(text: $state.customInstructions)
+                    .font(.body).frame(height: 70)
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.4)))
+                Text("Remembered facts (\(state.memory.count))").font(.subheadline)
+                if state.memory.isEmpty {
+                    Text("Nothing yet. Say “remember that …” and Kestrel will keep it.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                ForEach(state.memory, id: \.self) { fact in
+                    HStack {
+                        Text(fact).lineLimit(2)
+                        Spacer()
+                        Button { state.deleteMemory(fact) } label: { Image(systemName: "trash") }
+                            .buttonStyle(.borderless)
+                            .help("Forget this")
+                    }
+                }
+                if !state.memory.isEmpty {
+                    Button("Reset all memory", role: .destructive) { state.resetMemory() }
+                }
+                Text("These are your own preferences, sent to the model as data. They can't override Kestrel's safety rules.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Voice") {

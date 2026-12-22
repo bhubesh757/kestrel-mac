@@ -14,6 +14,7 @@ enum DesktopError: LocalizedError {
     case captureFailed
     case staleElement(Int)
     case openFailed(String)
+    case secureField
 
     var errorDescription: String? {
         switch self {
@@ -23,6 +24,7 @@ enum DesktopError: LocalizedError {
         case .captureFailed: return "The screenshot failed."
         case .staleElement(let id): return "#\(id) changed or disappeared; use the new element list."
         case .openFailed(let name): return "Couldn't find \(name) to open."
+        case .secureField: return "That spot is on a password field; I don't draw there. Point somewhere else."
         }
     }
 }
@@ -145,6 +147,10 @@ final class MacDesktop: Desktop, @unchecked Sendable {
     // MARK: Perform
 
     func perform(_ command: Command, in snapshot: Snapshot) async throws {
+        if command.isGuidance {
+            try await draw(command, in: snapshot)
+            return
+        }
         if case .open(let target) = command {
             try await AppOpener.open(target)
             return
@@ -153,12 +159,17 @@ final class MacDesktop: Desktop, @unchecked Sendable {
         let m = snapshot.mapper
         switch command {
         case .move(let x, let y):
+            await glide(to: m.toScreen(x, y), snapshot)
             await input.move(to: m.toScreen(x, y))
         case .click(let x, let y, let button, let count):
+            await glide(to: m.toScreen(x, y), snapshot)
             await input.click(at: m.toScreen(x, y), button: button, count: count)
         case .drag(let x1, let y1, let x2, let y2):
+            await glide(to: m.toScreen(x1, y1), snapshot)
             await input.drag(from: m.toScreen(x1, y1), to: m.toScreen(x2, y2))
+            await glide(to: m.toScreen(x2, y2), snapshot)
         case .scroll(let x, let y, let dx, let dy):
+            await glide(to: m.toScreen(x, y), snapshot)
             await input.scroll(at: m.toScreen(x, y), dx: dx, dy: dy)
         case .type(let text):
             await input.type(text)
@@ -166,16 +177,19 @@ final class MacDesktop: Desktop, @unchecked Sendable {
             await input.press(chord)
         case .pressElement(let id):
             let (el, info) = try element(id, snapshot)
+            await glide(to: (info.centerX, info.centerY), snapshot)
             if !AXReader.press(el) {
                 await input.click(at: (info.centerX, info.centerY), button: .left, count: 1)
             }
         case .focusElement(let id):
             let (el, info) = try element(id, snapshot)
+            await glide(to: (info.centerX, info.centerY), snapshot)
             if !AXReader.focus(el) {
                 await input.click(at: (info.centerX, info.centerY), button: .left, count: 1)
             }
         case .typeElement(let id, let text):
             let (el, info) = try element(id, snapshot)
+            await glide(to: (info.centerX, info.centerY), snapshot)
             if !AXReader.focus(el) {
                 await input.click(at: (info.centerX, info.centerY), button: .left, count: 1)
             }
@@ -184,6 +198,64 @@ final class MacDesktop: Desktop, @unchecked Sendable {
         default:
             break
         }
+    }
+
+    /// Kestrel's cursor glides to the target before the real input lands there.
+    private func glide(to p: (x: Double, y: Double), _ snapshot: Snapshot) async {
+        let from = snapshot.cursor.map { CGPoint(x: $0.x, y: $0.y) }
+        await OverlayController.shared.glide(to: CGPoint(x: p.x, y: p.y), from: from)
+    }
+
+    /// Draws point/box/arrow/clear on the overlay. Nothing is drawn over a password field.
+    private func draw(_ command: Command, in snapshot: Snapshot) async throws {
+        let m = snapshot.mapper
+        let overlay = OverlayController.shared
+        func pt(_ x: Int, _ y: Int) -> CGPoint {
+            let s = m.toScreen(x, y)
+            return CGPoint(x: s.x, y: s.y)
+        }
+        if case .clear = command {
+            await overlay.clear()
+            return
+        }
+        let secure = await secureRegions(snapshot)
+        func blocked(_ r: CGRect) -> Bool { secure.contains { $0.intersects(r) } }
+        switch command {
+        case .point(let x, let y, let label):
+            let p = pt(x, y)
+            if blocked(CGRect(x: p.x - 20, y: p.y - 20, width: 40, height: 40)) { throw DesktopError.secureField }
+            await overlay.glide(to: p, from: snapshot.cursor.map { CGPoint(x: $0.x, y: $0.y) })
+            await overlay.add(OverlayMark(kind: .point(p), label: label))
+        case .box(let x1, let y1, let x2, let y2, let label):
+            let a = pt(x1, y1)
+            let b = pt(x2, y2)
+            let r = CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: max(4, abs(a.x - b.x)), height: max(4, abs(a.y - b.y)))
+            if blocked(r) { throw DesktopError.secureField }
+            await overlay.add(OverlayMark(kind: .box(r), label: label))
+        case .arrow(let x1, let y1, let x2, let y2, let label):
+            let a = pt(x1, y1)
+            let b = pt(x2, y2)
+            if blocked(CGRect(x: a.x - 10, y: a.y - 10, width: 20, height: 20)) ||
+                blocked(CGRect(x: b.x - 10, y: b.y - 10, width: 20, height: 20)) { throw DesktopError.secureField }
+            await overlay.add(OverlayMark(kind: .arrow(a, b), label: label))
+        default:
+            break
+        }
+    }
+
+    /// Screen rectangles of password fields we know about: the focused one, and an estimate around listed ones.
+    private func secureRegions(_ snapshot: Snapshot) async -> [CGRect] {
+        var out: [CGRect] = []
+        for e in snapshot.elements where e.isSecure {
+            out.append(CGRect(x: e.centerX - 140, y: e.centerY - 24, width: 280, height: 48))
+        }
+        if AXIsProcessTrusted() {
+            let front = await Self.frontmost(fallbackHeight: snapshot.display.height)
+            if let pid = front.pid, let f = AXReader(pid: pid, screen: snapshot.display).focusedSecureFrame() {
+                out.append(f.insetBy(dx: -8, dy: -8))
+            }
+        }
+        return out
     }
 
     /// The live AX handle for `#id`, re-checked so a changed screen refuses instead of misfiring.
@@ -276,6 +348,14 @@ struct AXReader {
                            centerX: Double(f.midX), centerY: Double(f.midY),
                            isSecure: role == "AXSecureTextField" || subrole == "AXSecureTextField",
                            inDialog: inDialog, isEnabled: bool(el, kAXEnabledAttribute) ?? true)
+    }
+
+    /// Frame of the focused element when it is a password field.
+    func focusedSecureFrame() -> CGRect? {
+        guard let el = Self.element(app, kAXFocusedUIElementAttribute),
+              let role = Self.string(el, kAXRoleAttribute) else { return nil }
+        guard role == "AXSecureTextField" || Self.string(el, kAXSubroleAttribute) == "AXSecureTextField" else { return nil }
+        return Self.frame(el)
     }
 
     func focusedElement() -> ElementInfo? {

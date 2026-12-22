@@ -24,6 +24,15 @@ final class AppState: ObservableObject {
     @Published var maxSteps: Int { didSet { defaults.set(maxSteps, forKey: "maxSteps") } }
     @Published var speakReplies: Bool { didSet { defaults.set(speakReplies, forKey: "speakReplies") } }
     @Published var speechLocale: String { didSet { defaults.set(speechLocale, forKey: "speechLocale") } }
+    @Published var mode: AgentMode { didSet { defaults.set(mode.rawValue, forKey: "agentMode") } }
+    @Published var actionSpeed: ActionSpeed {
+        didSet {
+            defaults.set(actionSpeed.rawValue, forKey: "actionSpeed")
+            OverlayController.shared.glideSeconds = actionSpeed.glideSeconds
+        }
+    }
+    @Published var customInstructions: String { didSet { defaults.set(customInstructions, forKey: "customInstructions") } }
+    @Published private(set) var memory: [String] { didSet { defaults.set(memory, forKey: "memory") } }
 
     let permissions = Permissions()
     let speech = SpeechInput()
@@ -35,6 +44,10 @@ final class AppState: ObservableObject {
     private let hotkeys = Hotkeys()
     private let hud = HUDController()
     private let desktop = MacDesktop()
+    private let escape = EscapeMonitor()
+    private var takeover: TakeoverMonitor?
+    /// Set when the user (not the model) ended the run, so the chat says why.
+    private var stopReason: String?
     private var agent: Agent?
     private var runTask: Task<Void, Never>?
     private var conversation: [String] = []
@@ -49,11 +62,20 @@ final class AppState: ObservableObject {
         maxSteps = steps == 0 ? 25 : steps
         speakReplies = d.object(forKey: "speakReplies") as? Bool ?? false
         speechLocale = d.string(forKey: "speechLocale") ?? Locale.current.identifier
+        mode = AgentMode(rawValue: d.string(forKey: "agentMode") ?? "") ?? .act
+        let speed = ActionSpeed(rawValue: d.string(forKey: "actionSpeed") ?? "") ?? .balanced
+        actionSpeed = speed
+        OverlayController.shared.glideSeconds = speed.glideSeconds
+        customInstructions = d.string(forKey: "customInstructions") ?? ""
+        memory = d.stringArray(forKey: "memory") ?? []
     }
 
     func start() {
         guard !started else { return }
         started = true
+        escape.onSingle = { OverlayController.shared.clear() }
+        escape.onDouble = { [weak self] in self?.stop() }
+        escape.install()
         hasKey = Keychain.read() != nil
         permissions.refresh()
         showSetup = !permissions.allRequiredGranted || !hasKey
@@ -115,13 +137,18 @@ final class AppState: ObservableObject {
             return
         }
         messages.append(ChatMessage(kind: .user, text: text))
-        let config = AgentConfig(maxTurns: maxSteps, languageHint: languageName(speechLocale),
-                                 installedApps: AppCatalog.names())
+        let config = AgentConfig(maxTurns: maxSteps, settleMilliseconds: actionSpeed.settleMilliseconds,
+                                 languageHint: languageName(speechLocale),
+                                 installedApps: AppCatalog.names(), mode: mode,
+                                 customInstructions: customInstructions, memory: memory)
         let agent = Agent(model: GeminiClient(model: model, apiKey: key), desktop: desktop,
                           confirmer: AlertConfirmer(state: self), observer: UIObserver(state: self), config: config)
         self.agent = agent
         isRunning = true
         status = "Starting"
+        stopReason = nil
+        // In Guide mode the user is expected to use the Mac while Kestrel points, so only Act mode watches for takeover.
+        if mode == .act { startTakeoverWatch() }
         enterRunMode()
         let history = conversation
         runTask = Task { [weak self] in
@@ -138,7 +165,53 @@ final class AppState: ObservableObject {
         speaker.stop()
     }
 
+    // MARK: Memory
+
+    func addMemory(_ fact: String) {
+        let t = fact.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty, !memory.contains(t) else { return }
+        memory.append(String(t.prefix(CommandParser.maxMemoryLength)))
+        if memory.count > 50 { memory.removeFirst(memory.count - 50) }
+    }
+
+    func deleteMemory(at offsets: IndexSet) {
+        memory.remove(atOffsets: offsets)
+    }
+
+    func deleteMemory(_ fact: String) {
+        memory.removeAll { $0 == fact }
+    }
+
+    func resetMemory() {
+        memory = []
+    }
+
+    // MARK: User takeover
+
+    private func startTakeoverWatch() {
+        takeover?.stop()
+        let monitor = TakeoverMonitor { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.isRunning else { return }
+                self.stopReason = "You took over."
+                self.stop()
+            }
+        }
+        if monitor.start() {
+            takeover = monitor
+        } else {
+            takeover = nil
+            messages.append(ChatMessage(kind: .notice, text: "Allow Input Monitoring for Kestrel to let me notice when you take over the mouse or keyboard. Esc twice still stops me."))
+        }
+    }
+
+    private func stopTakeoverWatch() {
+        takeover?.stop()
+        takeover = nil
+    }
+
     private func finish(_ outcome: AgentOutcome, task: String) {
+        stopTakeoverWatch()
         isRunning = false
         agent = nil
         runTask = nil
@@ -155,7 +228,8 @@ final class AppState: ObservableObject {
             if speakReplies || handsFree { speakAloud(question) }
             conversation.append("Kestrel asked: \(question)")
             status = "Waiting for your answer"
-        case .stopped(let why):
+        case .stopped(let agentWhy):
+            let why = stopReason ?? agentWhy
             messages.append(ChatMessage(kind: .notice, text: why))
             conversation.append("Kestrel: stopped (\(why))")
             status = "Stopped"
@@ -186,6 +260,9 @@ final class AppState: ObservableObject {
             if speakReplies || handsFree { speakAloud(t) }
         case .notice(let n):
             messages.append(ChatMessage(kind: .notice, text: n))
+        case .remember(let fact):
+            addMemory(fact)
+            messages.append(ChatMessage(kind: .notice, text: "Remembered: \(fact)"))
         }
     }
 
@@ -193,10 +270,15 @@ final class AppState: ObservableObject {
     private func enterRunMode() {
         mainWindow?.orderOut(nil)
         if let app = lastOtherApp, !app.isTerminated { app.activate() }
+        hud.modeLabel = mode == .guide ? "Guide" : "Act"
         hud.show(state: self)
+        let mouse = NSEvent.mouseLocation  // bottom-left origin
+        let primaryHeight = NSScreen.screens.first.map { Double($0.frame.height) } ?? 0
+        OverlayController.shared.beginRun(cursor: CGPoint(x: mouse.x, y: primaryHeight - Double(mouse.y)))
     }
 
     private func exitRunMode() {
+        OverlayController.shared.endRun()
         hud.hide()
         mainWindow?.makeKeyAndOrderFront(nil)
         NSApp.activate()
@@ -207,6 +289,9 @@ final class AppState: ObservableObject {
     func askPermission(action: String, reason: String) async -> Bool {
         let previous = NSWorkspace.shared.frontmostApplication
         hud.status = "Waiting for your OK"
+        // The user's clicks in this dialog are answers, not a takeover.
+        takeover?.suspended = true
+        defer { takeover?.suspended = false }
         NSApp.activate()
         let alert = NSAlert()
         alert.alertStyle = .warning
@@ -379,6 +464,7 @@ struct AlertConfirmer: Confirmer {
 @MainActor
 final class HUDController: ObservableObject {
     @Published var status = ""
+    @Published var modeLabel = ""
     private var panel: NSPanel?
 
     final class Panel: NSPanel {

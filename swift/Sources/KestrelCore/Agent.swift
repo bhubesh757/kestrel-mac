@@ -27,6 +27,8 @@ public enum AgentEvent: Sendable, Equatable {
     case action(String)
     case say(String)
     case notice(String)
+    /// The model asked to remember a lasting fact about the user.
+    case remember(String)
 }
 
 public protocol AgentObserver: Sendable {
@@ -41,6 +43,27 @@ public enum AgentOutcome: Sendable, Equatable {
     case outOfSteps(Int)
 }
 
+/// How fast Kestrel acts: the cursor glide before a click and the pause after a step.
+public enum ActionSpeed: String, Sendable, CaseIterable, Equatable {
+    case deliberate, balanced, fast
+
+    public var glideSeconds: Double {
+        switch self {
+        case .deliberate: return 0.9
+        case .balanced: return 0.5
+        case .fast: return 0.2
+        }
+    }
+
+    public var settleMilliseconds: Int {
+        switch self {
+        case .deliberate: return 1200
+        case .balanced: return 700
+        case .fast: return 350
+        }
+    }
+}
+
 public struct AgentConfig: Sendable {
     public var maxTurns: Int
     public var maxActionsPerTurn: Int
@@ -49,9 +72,21 @@ public struct AgentConfig: Sendable {
     public var languageHint: String?
     /// Pause before the one retry after a dropped model stream.
     public var retryDelayMilliseconds: Int
+    /// Names of the apps installed on the Mac, listed in the system prompt so `open "Name"` works for any of them.
+    public var installedApps: [String]
+    public var mode: AgentMode
+    /// The user's own standing instructions and remembered facts (user-owned data, see Prompt.userPreferences).
+    public var customInstructions: String
+    public var memory: [String]
 
     public init(maxTurns: Int = 25, maxActionsPerTurn: Int = 8, settleMilliseconds: Int = 700,
-                historyTurns: Int = 3, languageHint: String? = nil, retryDelayMilliseconds: Int = 1000) {
+                historyTurns: Int = 3, languageHint: String? = nil, retryDelayMilliseconds: Int = 1000,
+                installedApps: [String] = [], mode: AgentMode = .act, customInstructions: String = "",
+                memory: [String] = []) {
+        self.installedApps = installedApps
+        self.mode = mode
+        self.customInstructions = customInstructions
+        self.memory = memory
         self.maxTurns = max(1, min(maxTurns, 200))
         self.maxActionsPerTurn = max(1, maxActionsPerTurn)
         self.settleMilliseconds = max(0, settleMilliseconds)
@@ -112,7 +147,9 @@ public final class Agent: @unchecked Sendable {
 
     public func run(task: String, conversation: [String] = []) async -> AgentOutcome {
         setStopFlag(false)
-        let system = Prompt.system(languageHint: config.languageHint)
+        let system = Prompt.system(languageHint: config.languageHint, installedApps: config.installedApps,
+                                   mode: config.mode, customInstructions: config.customInstructions,
+                                   memory: config.memory)
         var history: [ChatTurn] = []
         var confirmed: [String] = []
         var notes: [String] = []
@@ -237,6 +274,18 @@ public final class Agent: @unchecked Sendable {
         case .wait(let ms):
             try? await Task.sleep(nanoseconds: UInt64(ms) * 1_000_000)
             return .next
+        case .remember(let fact):
+            await observer?.agent(.remember(fact))
+            return .next
+        case .point, .box, .arrow, .clear:
+            // Guidance is drawn on the overlay and never touches the Mac, so it skips the gate and the action budget.
+            do {
+                try await desktop.perform(command, in: snap)
+                state.confirmed.append(command.line)
+            } catch {
+                state.feedback.append("\(command.line) failed: \(error.localizedDescription)")
+            }
+            return .next
         default:
             break
         }
@@ -251,7 +300,9 @@ public final class Agent: @unchecked Sendable {
         }
 
         let ctx = await desktop.gateContext(for: command, in: snap)
-        switch gate.check(command, ctx) {
+        var activeGate = gate
+        activeGate.mode = config.mode
+        switch activeGate.check(command, ctx) {
         case .allow:
             break
         case .deny(let why):
@@ -300,6 +351,11 @@ public enum ActionText {
         case .open(let t): return "Open \(clip(t))"
         case .wait(let ms): return "Wait \(ms) ms"
         case .say(let t), .ask(let t), .note(let t), .done(let t): return clip(t)
+        case .point(_, _, let l): return l.isEmpty ? "Point at a spot" : "Point at \(clip(l))"
+        case .box(_, _, _, _, let l): return l.isEmpty ? "Outline an area" : "Outline \(clip(l))"
+        case .arrow(_, _, _, _, let l): return l.isEmpty ? "Draw an arrow" : "Arrow: \(clip(l))"
+        case .clear: return "Clear drawings"
+        case .remember(let t): return "Remember: \(clip(t))"
         }
     }
 

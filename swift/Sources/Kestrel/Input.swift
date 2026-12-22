@@ -9,6 +9,8 @@ final class InputController: @unchecked Sendable {
     private let source = CGEventSource(stateID: .hidSystemState)
 
     private func post(_ event: CGEvent?) {
+        // Tag Kestrel's own events so the takeover monitor can tell them from the user's.
+        event?.setIntegerValueField(.eventSourceUserData, value: TakeoverMonitor.syntheticTag)
         event?.post(tap: .cghidEventTap)
     }
 
