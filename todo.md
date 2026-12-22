@@ -6,14 +6,14 @@ Constraint: no local Swift toolchain (Xcode CLT missing), so Swift is verified o
 Legend: [ ] open · [~] in progress · [x] done · owner = agent (model)
 
 ## A. Voice: hands-free, auto on/off — owner: voice-agent (Sonnet)
-- [ ] A1 `KestrelCore/VoiceActivity.swift`: pure, testable endpointing state machine (RMS level in → speechStarted / utteranceEnded events; noise floor, min speech, silence hang-over ~1.2s, max utterance 30s)
-- [ ] A2 Hands-free listener in `Voice.swift`: always-on mic tap → VAD; starts recognition on speech, auto-sends on silence, re-arms after
-- [ ] A3 Mute while Kestrel speaks (no echo loop); resume after TTS finishes
-- [ ] A4 Voice barge-in while a task runs: "stop"/"cancel"/"wait" stops the agent; other speech queued as follow-up
-- [ ] A5 Optional wake word ("Kestrel …") mode
-- [ ] A6 Toggle: ⌃Space global hotkey, menu bar item, chat-window button; keep ⌃⌥Space push-to-talk; ⌘D switches voice/typing in chat window
-- [ ] A7 Start/end earcons (system sounds), live level meter + transcript in HUD
-- [ ] A8 XCTests for VoiceActivity + command-word detection
+- [x] A1 `KestrelCore/VoiceActivity.swift`: pure, testable endpointing state machine (RMS level in → speechStarted / utteranceEnded events; noise floor, min speech, silence hang-over ~1.2s, max utterance 30s)
+- [x] A2 Hands-free listener in `Voice.swift`: always-on mic tap → VAD; starts recognition on speech, auto-sends on silence, re-arms after
+- [x] A3 Mute while Kestrel speaks (no echo loop); resume after TTS finishes
+- [x] A4 Voice barge-in while a task runs: "stop"/"cancel"/"wait" stops the agent; other speech queued as follow-up
+- [x] A5 Optional wake word ("Kestrel …") mode
+- [x] A6 Toggle: ⌃Space global hotkey, menu bar item, chat-window button; keep ⌃⌥Space push-to-talk; ⌘D switches voice/typing in chat window
+- [x] A7 Start/end earcons (system sounds), live level meter + transcript in HUD
+- [x] A8 XCTests for VoiceActivity + command-word detection
 
 ## B. Skydive interaction layer — owner: interaction-agent (Sonnet)
 - [ ] B1 Guidance commands in grammar: `point x y "label"`, `box x1 y1 x2 y2 "label"`, `arrow x1 y1 x2 y2 "label"`, `clear` (+ parser/serializer tests)

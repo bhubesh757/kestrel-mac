@@ -27,6 +27,7 @@ final class AppState: ObservableObject {
 
     let permissions = Permissions()
     let speech = SpeechInput()
+    let listener = HandsFreeListener()
     weak var mainWindow: NSWindow?
 
     private let defaults = UserDefaults.standard
@@ -61,7 +62,9 @@ final class AppState: ObservableObject {
             if pressed { self.startListening() } else { Task { await self.stopListeningAndSend() } }
         }
         hotkeys.onStop = { [weak self] in self?.stop() }
+        hotkeys.onToggleHandsFree = { [weak self] in self?.toggleHandsFree() }
         hotkeys.register()
+        configureHandsFree()
         activationObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
         ) { [weak self] note in
@@ -112,7 +115,8 @@ final class AppState: ObservableObject {
             return
         }
         messages.append(ChatMessage(kind: .user, text: text))
-        let config = AgentConfig(maxTurns: maxSteps, languageHint: languageName(speechLocale))
+        let config = AgentConfig(maxTurns: maxSteps, languageHint: languageName(speechLocale),
+                                 installedApps: AppCatalog.names())
         let agent = Agent(model: GeminiClient(model: model, apiKey: key), desktop: desktop,
                           confirmer: AlertConfirmer(state: self), observer: UIObserver(state: self), config: config)
         self.agent = agent
@@ -148,7 +152,7 @@ final class AppState: ObservableObject {
             status = "Done"
         case .asked(let question):
             messages.append(ChatMessage(kind: .assistant, text: question))
-            if speakReplies { speaker.speak(question, localeID: speechLocale) }
+            if speakReplies || handsFree { speakAloud(question) }
             conversation.append("Kestrel asked: \(question)")
             status = "Waiting for your answer"
         case .stopped(let why):
@@ -166,6 +170,7 @@ final class AppState: ObservableObject {
         }
         if conversation.count > 16 { conversation.removeFirst(conversation.count - 16) }
         exitRunMode()
+        handsFreeDidFinish(outcome)
     }
 
     func handle(_ event: AgentEvent) {
@@ -178,7 +183,7 @@ final class AppState: ObservableObject {
             hud.status = a
         case .say(let t):
             messages.append(ChatMessage(kind: .assistant, text: t))
-            if speakReplies { speaker.speak(t, localeID: speechLocale) }
+            if speakReplies || handsFree { speakAloud(t) }
         case .notice(let n):
             messages.append(ChatMessage(kind: .notice, text: n))
         }
@@ -223,9 +228,11 @@ final class AppState: ObservableObject {
 
     func startListening() {
         guard !isRunning else { return }
+        listener.suspend()   // push-to-talk and hands-free never share the mic
         if let err = speech.start(localeID: speechLocale) {
             messages.append(ChatMessage(kind: .error, text: err))
             showSetup = true
+            resumeHandsFreeIfIdle()
         } else {
             status = "Listening… release ⌃⌥Space to send"
         }
@@ -235,6 +242,7 @@ final class AppState: ObservableObject {
         guard speech.isListening else { return }
         let text = await speech.stop()
         status = "Ready"
+        resumeHandsFreeIfIdle()
         if text.isEmpty {
             messages.append(ChatMessage(kind: .notice, text: "I didn't catch anything."))
         } else {
@@ -247,6 +255,102 @@ final class AppState: ObservableObject {
             Task { await stopListeningAndSend() }
         } else {
             startListening()
+        }
+    }
+
+    // MARK: Hands-free
+
+    @Published private(set) var handsFree: Bool = UserDefaults.standard.bool(forKey: "handsFree") {
+        didSet { UserDefaults.standard.set(handsFree, forKey: "handsFree") }
+    }
+    @Published var wakeWordRequired: Bool = UserDefaults.standard.bool(forKey: "wakeWordRequired") {
+        didSet { UserDefaults.standard.set(wakeWordRequired, forKey: "wakeWordRequired") }
+    }
+    @Published var wakeWord: String = UserDefaults.standard.string(forKey: "wakeWord") ?? "Kestrel" {
+        didSet { UserDefaults.standard.set(wakeWord, forKey: "wakeWord") }
+    }
+    private var queuedUtterances: [String] = []
+
+    /// Wires the listener and restores the saved on/off state at launch.
+    private func configureHandsFree() {
+        listener.onSpeechStarted = { NSSound(named: "Pop")?.play() }
+        listener.onUtterance = { [weak self] text in self?.handleUtterance(text) }
+        speaker.onFinished = { [weak self] in self?.resumeHandsFreeIfIdle() }
+        if handsFree, let err = listener.enable(localeID: speechLocale) {
+            handsFree = false
+            messages.append(ChatMessage(kind: .error, text: "Hands-free voice is off: \(err)"))
+        } else if handsFree {
+            status = "Hands-free: listening"
+        }
+    }
+
+    func toggleHandsFree() { setHandsFree(!handsFree) }
+
+    func setHandsFree(_ on: Bool) {
+        guard on != handsFree else { return }
+        if on {
+            if let err = listener.enable(localeID: speechLocale) {
+                messages.append(ChatMessage(kind: .error, text: err))
+                showSetup = true
+                return
+            }
+            handsFree = true
+            status = "Hands-free: listening"
+            NSSound(named: "Pop")?.play()
+        } else {
+            listener.disable()
+            handsFree = false
+            queuedUtterances = []
+            if !isRunning { status = "Ready" }
+            NSSound(named: "Bottle")?.play()
+        }
+    }
+
+    private func resumeHandsFreeIfIdle() {
+        guard handsFree, !speech.isListening, !speaker.isSpeaking else { return }
+        listener.resume()
+    }
+
+    /// Speaks text; in hands-free mode the mic pauses meanwhile so Kestrel never hears itself.
+    private func speakAloud(_ text: String) {
+        if handsFree { listener.suspend() }
+        speaker.speak(text, localeID: speechLocale)
+    }
+
+    private func handleUtterance(_ raw: String) {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        if wakeWordRequired {
+            guard let rest = VoiceCommandWords.stripWakeWord(text, wakeWord: wakeWord) else {
+                // Stopping never needs the wake word.
+                if isRunning, VoiceCommandWords.isStop(text) { stop() }
+                return
+            }
+            text = rest
+            if text.isEmpty { status = "Yes? Say a command after “\(wakeWord)”"; return }
+        }
+        NSSound(named: "Bottle")?.play()
+        if VoiceCommandWords.isStop(text) {
+            if isRunning { stop() } else { speaker.stop() }
+            return
+        }
+        if isRunning {
+            messages.append(ChatMessage(kind: .notice, text: "Heard while working: \(text)"))
+            queuedUtterances.append(text)
+        } else {
+            send(text)
+        }
+    }
+
+    /// After a task: drop queued speech if it was stopped, otherwise send it as the next task.
+    private func handsFreeDidFinish(_ outcome: AgentOutcome) {
+        if case .stopped = outcome { queuedUtterances = [] }
+        guard !queuedUtterances.isEmpty else { return }
+        let next = queuedUtterances.joined(separator: ". ")
+        queuedUtterances = []
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            self?.send(next)
         }
     }
 
@@ -292,7 +396,7 @@ final class HUDController: ObservableObject {
             p.isOpaque = false
             p.backgroundColor = .clear
             p.hasShadow = true
-            p.contentView = NSHostingView(rootView: HUDView(hud: self, onStop: { [weak state] in state?.stop() }))
+            p.contentView = NSHostingView(rootView: HUDView(hud: self, listener: state.listener, onStop: { [weak state] in state?.stop() }))
             panel = p
         }
         if let screen = NSScreen.main, let p = panel {

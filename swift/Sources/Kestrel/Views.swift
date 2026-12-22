@@ -26,6 +26,7 @@ struct ChatView: View {
                     .padding(.vertical, 6)
                     .background(Color.accentColor.opacity(0.08))
             }
+            if state.handsFree { HandsFreeBar(listener: state.listener) }
             Divider()
             composer
         }
@@ -95,6 +96,15 @@ struct ChatView: View {
             .buttonStyle(.borderless)
             .help("Talk (or hold ⌃⌥Space anywhere)")
             .disabled(state.isRunning)
+            Button {
+                state.toggleHandsFree()
+            } label: {
+                Image(systemName: "waveform")
+                    .foregroundStyle(state.handsFree ? Color.green : Color.primary)
+            }
+            .buttonStyle(.borderless)
+            .keyboardShortcut("d", modifiers: .command)
+            .help("Hands-free voice: mic turns on and off by itself (⌃Space anywhere, ⌘D here)")
             if state.isRunning {
                 Button(role: .destructive) { state.stop() } label: { Label("Stop", systemImage: "stop.fill") }
                     .keyboardShortcut(.escape, modifiers: [])
@@ -109,6 +119,43 @@ struct ChatView: View {
     }
 }
 
+/// Level meter and live transcript for hands-free voice.
+struct HandsFreeBar: View {
+    @ObservedObject var listener: HandsFreeListener
+
+    var body: some View {
+        HStack(spacing: 8) {
+            LevelMeter(level: listener.level, active: listener.isHearing)
+            Text(listener.isHearing ? (listener.transcript.isEmpty ? "Listening…" : listener.transcript)
+                                    : (listener.isEnabled ? "Hands-free on: just start talking" : "Hands-free paused"))
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(Color.green.opacity(0.08))
+    }
+}
+
+struct LevelMeter: View {
+    let level: Float
+    let active: Bool
+
+    var body: some View {
+        let filled = min(5, Int((min(1, level * 8)) * 5 + 0.5))
+        HStack(spacing: 2) {
+            ForEach(0..<5, id: \.self) { i in
+                RoundedRectangle(cornerRadius: 1)
+                    .fill(i < filled ? (active ? Color.green : Color.secondary) : Color.secondary.opacity(0.25))
+                    .frame(width: 3, height: CGFloat(6 + i * 3))
+            }
+        }
+        .frame(height: 20, alignment: .bottom)
+    }
+}
+
 struct EmptyHint: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -116,7 +163,7 @@ struct EmptyHint: View {
             Text("• “Open Safari and search for flights from Chennai to Delhi”")
             Text("• “Make a new note called Groceries with milk and eggs”")
             Text("• “What's the difference between RAM and storage?”")
-            Text("Hold ⌃⌥Space to talk. Press ⌃⌥Esc to stop anytime.").foregroundStyle(.secondary).padding(.top, 4)
+            Text("Hold ⌃⌥Space to talk, or press ⌃Space for hands-free voice. Press ⌃⌥Esc to stop anytime.").foregroundStyle(.secondary).padding(.top, 4)
         }
         .font(.callout)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -169,12 +216,14 @@ struct WindowGrabber: NSViewRepresentable {
 
 struct HUDView: View {
     @ObservedObject var hud: HUDController
+    @ObservedObject var listener: HandsFreeListener
     let onStop: () -> Void
 
     var body: some View {
         HStack(spacing: 10) {
             ProgressView().controlSize(.small)
-            Text(hud.status.isEmpty ? "Working…" : hud.status)
+            if listener.isHearing { LevelMeter(level: listener.level, active: true) }
+            Text(listener.isHearing ? "“\(listener.transcript)”" : (hud.status.isEmpty ? "Working…" : hud.status))
                 .font(.callout).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
             Button(action: onStop) { Label("Stop", systemImage: "stop.fill") }
                 .buttonStyle(.borderedProminent).tint(.red)
@@ -301,6 +350,12 @@ struct SettingsView: View {
             Section("Voice") {
                 TextField("Speech language (e.g. en-IN, ta-IN)", text: $state.speechLocale)
                 Toggle("Speak replies aloud", isOn: $state.speakReplies)
+                Toggle("Hands-free voice (mic turns on and off by itself)", isOn: Binding(
+                    get: { state.handsFree }, set: { state.setHandsFree($0) }))
+                Toggle("Require wake word", isOn: $state.wakeWordRequired)
+                TextField("Wake word", text: $state.wakeWord).disabled(!state.wakeWordRequired)
+                Text("⌃Space toggles hands-free anywhere (macOS may use ⌃Space for switching input sources; turn that off in System Settings > Keyboard > Keyboard Shortcuts > Input Sources). While hands-free is on, replies are spoken and the mic pauses while Kestrel talks. Say “stop” to stop a running task.")
+                    .font(.caption).foregroundStyle(.secondary)
                 Text("Hold ⌃⌥Space to talk, release to send. ⌃⌥Esc stops a running task.")
                     .font(.caption).foregroundStyle(.secondary)
             }
@@ -332,6 +387,7 @@ struct MenuContent: View {
         }
         Button(state.speech.isListening ? "Stop listening" : "Talk") { state.toggleListening() }
             .disabled(state.isRunning)
+        Button(state.handsFree ? "Turn off hands-free voice  ⌃Space" : "Hands-free voice  ⌃Space") { state.toggleHandsFree() }
         Button("Stop task") { state.stop() }.disabled(!state.isRunning)
         Divider()
         SettingsLink { Text("Settings…") }
