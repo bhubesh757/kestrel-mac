@@ -7,14 +7,15 @@
 	<key>CFBundleIdentifier</key><string>app.kestrel.mac</string>
 	<key>CFBundleExecutable</key><string>Kestrel</string>
 	<key>CFBundlePackageType</key><string>APPL</string>
-	<key>CFBundleShortVersionString</key><string>1.0.0</string>
-	<key>CFBundleVersion</key><string>1</string>
+	<key>CFBundleShortVersionString</key><string>2.0.0</string>
+	<key>CFBundleVersion</key><string>2</string>
+	<key>LSMultipleInstancesProhibited</key><true/>
 	<key>LSMinimumSystemVersion</key><string>14.0</string>
 	<key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
 	<key>NSHighResolutionCapable</key><true/>
 	<key>NSPrincipalClass</key><string>NSApplication</string>
 	<key>NSMicrophoneUsageDescription</key><string>Kestrel listens while you hold Control-Option-Space so you can give it tasks by voice.</string>
 	<key>NSSpeechRecognitionUsageDescription</key><string>Kestrel turns what you say into text so it can act on it.</string>
-	<key>NSAppleEventsUsageDescription</key><string>Kestrel opens and switches apps for you.</string>
+	<key>NSAppleEventsUsageDescription</key><string>Kestrel opens, switches and controls apps on your Mac (such as clicking, typing and reading their windows) only when you ask it to.</string>
 </dict>
 </plist>

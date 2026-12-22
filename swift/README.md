@@ -7,6 +7,24 @@ A menu-bar + chat-window app that does tasks on your Mac from your voice or type
 - Xcode 15 or newer (from the App Store), opened once so it finishes installing
 - A Gemini API key from Google AI Studio
 
+## What's new in 2.0
+- Hands-free voice with auto on and off, and an optional wake word.
+- Skydive-style guidance: points, boxes and arrows drawn over the screen, Guide and Act modes.
+- Double Esc stops a task; moving the mouse or typing takes over from Kestrel.
+- Custom instructions and a memory you control; all installed apps can be opened by name.
+- Open Kestrel at login (Settings › General) and a DMG release. See `CHANGELOG.md` and `PRIVACY.md` in the repo root.
+
+| Hotkey | What it does |
+|---|---|
+| ⌃Space | Turn hands-free voice on or off |
+| ⌃⌥Space | Hold to talk, release to send |
+| ⌘D | Switch the chat window between voice and typing |
+| Esc | Clear the drawings on screen |
+| Esc Esc | Stop the running task |
+| ⌃⌥Esc | Stop the running task |
+
+To build a DMG: `./scripts/make_dmg.sh` (writes `build/Kestrel.dmg`; set `NOTARY_PROFILE` to notarize).
+
 ## Build and run (about 3 minutes)
 
 1. Unzip and open Terminal in this folder:

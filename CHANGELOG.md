@@ -1,0 +1,21 @@
+# Changelog
+
+## 2.0.0
+
+- Hands-free voice: Kestrel listens continuously, starts when you speak and sends when you pause. Turn it on or off with ⌃Space.
+- Optional wake word: say "Kestrel" before a task.
+- Hold ⌃⌥Space to talk as before; ⌘D switches the chat window between voice and typing.
+- Skydive-style screen guidance: Kestrel draws points, boxes and arrows over the screen, with a cursor that glides to each target.
+- Guide and Act modes: Guide only shows and explains; Act also clicks and types (still asking before risky steps).
+- Esc clears the drawings; double Esc stops the task.
+- User takeover: when you move the mouse or type, Kestrel pauses and says so.
+- Action speed: Deliberate, Balanced or Fast.
+- Custom instructions and a memory you can edit or reset in Settings.
+- All-apps access: Kestrel indexes apps in /Applications, /System/Applications, ~/Applications and Setapp, so `open "Name"` finds any of them.
+- Open Kestrel at login (Settings › General).
+- Release builds are packaged as a DMG (Kestrel.dmg), notarized when a notary profile is configured.
+- Fixes and hardening: Info.plist 2.0.0, single instance only, clearer permission text.
+
+## 1.0.0
+
+- First release: chat window, menu bar, push-to-talk, Gemini planner, safety gate, Keychain key storage.

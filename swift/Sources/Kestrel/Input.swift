@@ -191,6 +191,6 @@ enum AppOpener {
         if name.contains("."), let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: name) {
             return url
         }
-        return nil
+        return AppCatalog.bestMatch(name)
     }
 }

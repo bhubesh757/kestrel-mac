@@ -283,6 +283,7 @@ struct SetupSheet: View {
 
 struct SettingsView: View {
     @EnvironmentObject var state: AppState
+    @State private var launchAtLogin = LaunchAtLogin.isEnabled
 
     var body: some View {
         Form {
@@ -302,6 +303,12 @@ struct SettingsView: View {
                 Toggle("Speak replies aloud", isOn: $state.speakReplies)
                 Text("Hold ⌃⌥Space to talk, release to send. ⌃⌥Esc stops a running task.")
                     .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("General") {
+                Toggle("Open Kestrel at login", isOn: Binding(
+                    get: { launchAtLogin },
+                    set: { launchAtLogin = LaunchAtLogin.set($0) }
+                ))
             }
             Section("Permissions") { PermissionRows(permissions: state.permissions) }
         }

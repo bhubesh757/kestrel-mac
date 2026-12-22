@@ -26,11 +26,11 @@ Legend: [ ] open · [~] in progress · [x] done · owner = agent (model)
 - [ ] B8 XCTests for grammar, gate in Guide mode, prompt contents
 
 ## C. Platform, all-apps access, packaging — owner: platform-agent (Haiku)
-- [ ] C1 `AppCatalog.swift`: index /Applications, /System/Applications(+Utilities), ~/Applications, Setapp; fuzzy match names; feed list of installed apps to the prompt via `AgentConfig.installedApps`
-- [ ] C2 Launch at login (SMAppService.mainApp) toggle in Settings
-- [ ] C3 Info.plist: version 2.0.0, Automation usage string, LSMultipleInstancesProhibited; icon placeholder-free
-- [ ] C4 `scripts/make_dmg.sh` (hdiutil) + release workflow on tag `v*` uploading Kestrel.dmg; optional notarization when secrets exist
-- [ ] C5 README/CHANGELOG/PRIVACY docs for 2.0
+- [x] C1 `AppCatalog.swift`: index /Applications, /System/Applications(+Utilities), ~/Applications, Setapp; fuzzy match names; feed list of installed apps to the prompt via `AgentConfig.installedApps`
+- [x] C2 Launch at login (SMAppService.mainApp) toggle in Settings
+- [x] C3 Info.plist: version 2.0.0, Automation usage string, LSMultipleInstancesProhibited; icon placeholder-free
+- [x] C4 `scripts/make_dmg.sh` (hdiutil) + release workflow on tag `v*` uploading Kestrel.dmg; optional notarization when secrets exist
+- [x] C5 README/CHANGELOG/PRIVACY docs for 2.0
 
 ## D. Integration & verification — owner: lead (Opus)
 - [ ] D1 Review agent diffs, resolve AppState/Views overlap
