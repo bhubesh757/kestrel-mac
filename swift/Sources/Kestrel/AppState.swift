@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import Foundation
 import KestrelCore
 import SwiftUI
@@ -20,13 +21,38 @@ final class AppState: ObservableObject {
     @Published private(set) var hasKey = false
     @Published var showSetup = false
 
-    @Published var model: String { didSet { defaults.set(model, forKey: "model") } }
+    @Published var provider: LLMProvider {
+        didSet {
+            defaults.set(provider.rawValue, forKey: "provider")
+            model = Self.storedModel(provider, defaults)
+            hasKey = Keychain.read(for: provider) != nil
+        }
+    }
+    /// Model id for the selected provider; each provider remembers its own.
+    @Published var model: String { didSet { defaults.set(model, forKey: "model.\(provider.rawValue)") } }
+    /// Server address, used by the OpenAI-compatible provider only.
+    @Published var baseURL: String { didSet { defaults.set(baseURL, forKey: "baseURL") } }
+    /// True when the selected provider has what it needs to be called.
+    var keyReady: Bool { hasKey || !provider.needsKey }
+    /// "" picks the best installed voice.
+    @Published var voiceIdentifier: String { didSet { defaults.set(voiceIdentifier, forKey: "voiceIdentifier") } }
+    @Published var speechRate: Float { didSet { defaults.set(speechRate, forKey: "speechRate") } }
     @Published var maxSteps: Int { didSet { defaults.set(maxSteps, forKey: "maxSteps") } }
     @Published var speakReplies: Bool { didSet { defaults.set(speakReplies, forKey: "speakReplies") } }
     @Published var speechLocale: String { didSet { defaults.set(speechLocale, forKey: "speechLocale") } }
+    @Published var mode: AgentMode { didSet { defaults.set(mode.rawValue, forKey: "agentMode") } }
+    @Published var actionSpeed: ActionSpeed {
+        didSet {
+            defaults.set(actionSpeed.rawValue, forKey: "actionSpeed")
+            OverlayController.shared.glideSeconds = actionSpeed.glideSeconds
+        }
+    }
+    @Published var customInstructions: String { didSet { defaults.set(customInstructions, forKey: "customInstructions") } }
+    @Published private(set) var memory: [String] { didSet { defaults.set(memory, forKey: "memory") } }
 
     let permissions = Permissions()
     let speech = SpeechInput()
+    let listener = HandsFreeListener()
     weak var mainWindow: NSWindow?
 
     private let defaults = UserDefaults.standard
@@ -34,6 +60,10 @@ final class AppState: ObservableObject {
     private let hotkeys = Hotkeys()
     private let hud = HUDController()
     private let desktop = MacDesktop()
+    private let escape = EscapeMonitor()
+    private var takeover: TakeoverMonitor?
+    /// Set when the user (not the model) ended the run, so the chat says why.
+    private var stopReason: String?
     private var agent: Agent?
     private var runTask: Task<Void, Never>?
     private var conversation: [String] = []
@@ -43,25 +73,49 @@ final class AppState: ObservableObject {
 
     init() {
         let d = UserDefaults.standard
-        model = d.string(forKey: "model") ?? GeminiAPI.defaultModel
+        let savedProvider = LLMProvider(rawValue: d.string(forKey: "provider") ?? "") ?? .gemini
+        provider = savedProvider
+        model = Self.storedModel(savedProvider, d)
+        baseURL = d.string(forKey: "baseURL") ?? LLMProvider.openaiCompatible.defaultBaseURL
+        voiceIdentifier = d.string(forKey: "voiceIdentifier") ?? ""
+        let rate = (d.object(forKey: "speechRate") as? NSNumber)?.floatValue ?? AVSpeechUtteranceDefaultSpeechRate
+        speechRate = min(max(rate, 0.35), 0.6)
         let steps = d.integer(forKey: "maxSteps")
         maxSteps = steps == 0 ? 25 : steps
         speakReplies = d.object(forKey: "speakReplies") as? Bool ?? false
         speechLocale = d.string(forKey: "speechLocale") ?? Locale.current.identifier
+        mode = AgentMode(rawValue: d.string(forKey: "agentMode") ?? "") ?? .act
+        let speed = ActionSpeed(rawValue: d.string(forKey: "actionSpeed") ?? "") ?? .balanced
+        actionSpeed = speed
+        OverlayController.shared.glideSeconds = speed.glideSeconds
+        customInstructions = d.string(forKey: "customInstructions") ?? ""
+        memory = d.stringArray(forKey: "memory") ?? []
+    }
+
+    private static func storedModel(_ provider: LLMProvider, _ defaults: UserDefaults) -> String {
+        if let saved = defaults.string(forKey: "model.\(provider.rawValue)") { return saved }
+        // Before 2.1 the only model setting was Gemini's, under "model".
+        if provider == .gemini, let old = defaults.string(forKey: "model") { return old }
+        return provider.defaultModel
     }
 
     func start() {
         guard !started else { return }
         started = true
-        hasKey = Keychain.read() != nil
+        escape.onSingle = { OverlayController.shared.clear() }
+        escape.onDouble = { [weak self] in self?.stop() }
+        escape.install()
+        hasKey = Keychain.read(for: provider) != nil
         permissions.refresh()
-        showSetup = !permissions.allRequiredGranted || !hasKey
+        showSetup = !permissions.allRequiredGranted || !keyReady
         hotkeys.onTalk = { [weak self] pressed in
             guard let self else { return }
             if pressed { self.startListening() } else { Task { await self.stopListeningAndSend() } }
         }
         hotkeys.onStop = { [weak self] in self?.stop() }
+        hotkeys.onToggleHandsFree = { [weak self] in self?.toggleHandsFree() }
         hotkeys.register()
+        configureHandsFree()
         activationObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
         ) { [weak self] note in
@@ -79,13 +133,13 @@ final class AppState: ObservableObject {
     // MARK: Key
 
     func saveKey(_ key: String) -> Bool {
-        let ok = Keychain.save(key)
-        hasKey = Keychain.read() != nil
+        let ok = Keychain.save(key, for: provider)
+        hasKey = Keychain.read(for: provider) != nil
         return ok
     }
 
     func removeKey() {
-        Keychain.delete()
+        Keychain.delete(for: provider)
         hasKey = false
     }
 
@@ -100,8 +154,9 @@ final class AppState: ObservableObject {
     func send(_ raw: String) {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !isRunning else { return }
-        guard let key = Keychain.read(), !key.isEmpty else {
-            messages.append(ChatMessage(kind: .error, text: "Add your Gemini API key in Settings (⌘,) first."))
+        let key = Keychain.read(for: provider) ?? ""
+        guard !provider.needsKey || !key.isEmpty else {
+            messages.append(ChatMessage(kind: .error, text: "Add your \(provider.displayName) API key in Settings (⌘,) first."))
             showSetup = true
             return
         }
@@ -112,12 +167,19 @@ final class AppState: ObservableObject {
             return
         }
         messages.append(ChatMessage(kind: .user, text: text))
-        let config = AgentConfig(maxTurns: maxSteps, languageHint: languageName(speechLocale))
-        let agent = Agent(model: GeminiClient(model: model, apiKey: key), desktop: desktop,
+        let config = AgentConfig(maxTurns: maxSteps, settleMilliseconds: actionSpeed.settleMilliseconds,
+                                 languageHint: languageName(speechLocale),
+                                 installedApps: AppCatalog.names(), mode: mode,
+                                 customInstructions: customInstructions, memory: memory)
+        let planner = PlannerFactory.make(provider: provider, model: model, key: key, baseURL: baseURL)
+        let agent = Agent(model: planner, desktop: desktop,
                           confirmer: AlertConfirmer(state: self), observer: UIObserver(state: self), config: config)
         self.agent = agent
         isRunning = true
         status = "Starting"
+        stopReason = nil
+        // In Guide mode the user is expected to use the Mac while Kestrel points, so only Act mode watches for takeover.
+        if mode == .act { startTakeoverWatch() }
         enterRunMode()
         let history = conversation
         runTask = Task { [weak self] in
@@ -134,7 +196,53 @@ final class AppState: ObservableObject {
         speaker.stop()
     }
 
+    // MARK: Memory
+
+    func addMemory(_ fact: String) {
+        let t = fact.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty, !memory.contains(t) else { return }
+        memory.append(String(t.prefix(CommandParser.maxMemoryLength)))
+        if memory.count > 50 { memory.removeFirst(memory.count - 50) }
+    }
+
+    func deleteMemory(at offsets: IndexSet) {
+        memory.remove(atOffsets: offsets)
+    }
+
+    func deleteMemory(_ fact: String) {
+        memory.removeAll { $0 == fact }
+    }
+
+    func resetMemory() {
+        memory = []
+    }
+
+    // MARK: User takeover
+
+    private func startTakeoverWatch() {
+        takeover?.stop()
+        let monitor = TakeoverMonitor { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.isRunning else { return }
+                self.stopReason = "You took over."
+                self.stop()
+            }
+        }
+        if monitor.start() {
+            takeover = monitor
+        } else {
+            takeover = nil
+            messages.append(ChatMessage(kind: .notice, text: "Allow Input Monitoring for Kestrel to let me notice when you take over the mouse or keyboard. Esc twice still stops me."))
+        }
+    }
+
+    private func stopTakeoverWatch() {
+        takeover?.stop()
+        takeover = nil
+    }
+
     private func finish(_ outcome: AgentOutcome, task: String) {
+        stopTakeoverWatch()
         isRunning = false
         agent = nil
         runTask = nil
@@ -148,10 +256,11 @@ final class AppState: ObservableObject {
             status = "Done"
         case .asked(let question):
             messages.append(ChatMessage(kind: .assistant, text: question))
-            if speakReplies { speaker.speak(question, localeID: speechLocale) }
+            if speakReplies || handsFree { speakAloud(question) }
             conversation.append("Kestrel asked: \(question)")
             status = "Waiting for your answer"
-        case .stopped(let why):
+        case .stopped(let agentWhy):
+            let why = stopReason ?? agentWhy
             messages.append(ChatMessage(kind: .notice, text: why))
             conversation.append("Kestrel: stopped (\(why))")
             status = "Stopped"
@@ -166,6 +275,7 @@ final class AppState: ObservableObject {
         }
         if conversation.count > 16 { conversation.removeFirst(conversation.count - 16) }
         exitRunMode()
+        handsFreeDidFinish(outcome)
     }
 
     func handle(_ event: AgentEvent) {
@@ -178,9 +288,12 @@ final class AppState: ObservableObject {
             hud.status = a
         case .say(let t):
             messages.append(ChatMessage(kind: .assistant, text: t))
-            if speakReplies { speaker.speak(t, localeID: speechLocale) }
+            if speakReplies || handsFree { speakAloud(t) }
         case .notice(let n):
             messages.append(ChatMessage(kind: .notice, text: n))
+        case .remember(let fact):
+            addMemory(fact)
+            messages.append(ChatMessage(kind: .notice, text: "Remembered: \(fact)"))
         }
     }
 
@@ -188,10 +301,15 @@ final class AppState: ObservableObject {
     private func enterRunMode() {
         mainWindow?.orderOut(nil)
         if let app = lastOtherApp, !app.isTerminated { app.activate() }
+        hud.modeLabel = mode == .guide ? "Guide" : "Act"
         hud.show(state: self)
+        let mouse = NSEvent.mouseLocation  // bottom-left origin
+        let primaryHeight = NSScreen.screens.first.map { Double($0.frame.height) } ?? 0
+        OverlayController.shared.beginRun(cursor: CGPoint(x: mouse.x, y: primaryHeight - Double(mouse.y)))
     }
 
     private func exitRunMode() {
+        OverlayController.shared.endRun()
         hud.hide()
         mainWindow?.makeKeyAndOrderFront(nil)
         NSApp.activate()
@@ -202,6 +320,9 @@ final class AppState: ObservableObject {
     func askPermission(action: String, reason: String) async -> Bool {
         let previous = NSWorkspace.shared.frontmostApplication
         hud.status = "Waiting for your OK"
+        // The user's clicks in this dialog are answers, not a takeover.
+        takeover?.suspended = true
+        defer { takeover?.suspended = false }
         NSApp.activate()
         let alert = NSAlert()
         alert.alertStyle = .warning
@@ -223,9 +344,11 @@ final class AppState: ObservableObject {
 
     func startListening() {
         guard !isRunning else { return }
+        listener.suspend()   // push-to-talk and hands-free never share the mic
         if let err = speech.start(localeID: speechLocale) {
             messages.append(ChatMessage(kind: .error, text: err))
             showSetup = true
+            resumeHandsFreeIfIdle()
         } else {
             status = "Listening… release ⌃⌥Space to send"
         }
@@ -235,6 +358,7 @@ final class AppState: ObservableObject {
         guard speech.isListening else { return }
         let text = await speech.stop()
         status = "Ready"
+        resumeHandsFreeIfIdle()
         if text.isEmpty {
             messages.append(ChatMessage(kind: .notice, text: "I didn't catch anything."))
         } else {
@@ -247,6 +371,108 @@ final class AppState: ObservableObject {
             Task { await stopListeningAndSend() }
         } else {
             startListening()
+        }
+    }
+
+    // MARK: Hands-free
+
+    @Published private(set) var handsFree: Bool = UserDefaults.standard.bool(forKey: "handsFree") {
+        didSet { UserDefaults.standard.set(handsFree, forKey: "handsFree") }
+    }
+    @Published var wakeWordRequired: Bool = UserDefaults.standard.bool(forKey: "wakeWordRequired") {
+        didSet { UserDefaults.standard.set(wakeWordRequired, forKey: "wakeWordRequired") }
+    }
+    @Published var wakeWord: String = UserDefaults.standard.string(forKey: "wakeWord") ?? "Kestrel" {
+        didSet { UserDefaults.standard.set(wakeWord, forKey: "wakeWord") }
+    }
+    private var queuedUtterances: [String] = []
+
+    /// Wires the listener and restores the saved on/off state at launch.
+    private func configureHandsFree() {
+        listener.onSpeechStarted = { NSSound(named: "Pop")?.play() }
+        listener.onUtterance = { [weak self] text in self?.handleUtterance(text) }
+        speaker.onFinished = { [weak self] in self?.resumeHandsFreeIfIdle() }
+        if handsFree, let err = listener.enable(localeID: speechLocale) {
+            handsFree = false
+            messages.append(ChatMessage(kind: .error, text: "Hands-free voice is off: \(err)"))
+        } else if handsFree {
+            status = "Hands-free: listening"
+        }
+    }
+
+    func toggleHandsFree() { setHandsFree(!handsFree) }
+
+    func setHandsFree(_ on: Bool) {
+        guard on != handsFree else { return }
+        if on {
+            if let err = listener.enable(localeID: speechLocale) {
+                messages.append(ChatMessage(kind: .error, text: err))
+                showSetup = true
+                return
+            }
+            handsFree = true
+            status = "Hands-free: listening"
+            NSSound(named: "Pop")?.play()
+        } else {
+            listener.disable()
+            handsFree = false
+            queuedUtterances = []
+            if !isRunning { status = "Ready" }
+            NSSound(named: "Bottle")?.play()
+        }
+    }
+
+    private func resumeHandsFreeIfIdle() {
+        guard handsFree, !speech.isListening, !speaker.isSpeaking else { return }
+        listener.resume()
+    }
+
+    /// Speaks text; in hands-free mode the mic pauses meanwhile so Kestrel never hears itself.
+    private func speakAloud(_ text: String) {
+        if handsFree { listener.suspend() }
+        speaker.speak(text, localeID: speechLocale, voiceIdentifier: voiceIdentifier, rate: speechRate)
+    }
+
+    func previewVoice() {
+        // Not while something is being said: a cancelled utterance would unpause the mic too early.
+        guard !speaker.isSpeaking else { return }
+        speakAloud("Hi, I'm Kestrel.")
+    }
+
+    private func handleUtterance(_ raw: String) {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        if wakeWordRequired {
+            guard let rest = VoiceCommandWords.stripWakeWord(text, wakeWord: wakeWord) else {
+                // Stopping never needs the wake word.
+                if isRunning, VoiceCommandWords.isStop(text) { stop() }
+                return
+            }
+            text = rest
+            if text.isEmpty { status = "Yes? Say a command after “\(wakeWord)”"; return }
+        }
+        NSSound(named: "Bottle")?.play()
+        if VoiceCommandWords.isStop(text) {
+            if isRunning { stop() } else { speaker.stop() }
+            return
+        }
+        if isRunning {
+            messages.append(ChatMessage(kind: .notice, text: "Heard while working: \(text)"))
+            queuedUtterances.append(text)
+        } else {
+            send(text)
+        }
+    }
+
+    /// After a task: drop queued speech if it was stopped, otherwise send it as the next task.
+    private func handsFreeDidFinish(_ outcome: AgentOutcome) {
+        if case .stopped = outcome { queuedUtterances = [] }
+        guard !queuedUtterances.isEmpty else { return }
+        let next = queuedUtterances.joined(separator: ". ")
+        queuedUtterances = []
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            self?.send(next)
         }
     }
 
@@ -275,6 +501,7 @@ struct AlertConfirmer: Confirmer {
 @MainActor
 final class HUDController: ObservableObject {
     @Published var status = ""
+    @Published var modeLabel = ""
     private var panel: NSPanel?
 
     final class Panel: NSPanel {
@@ -292,7 +519,7 @@ final class HUDController: ObservableObject {
             p.isOpaque = false
             p.backgroundColor = .clear
             p.hasShadow = true
-            p.contentView = NSHostingView(rootView: HUDView(hud: self, onStop: { [weak state] in state?.stop() }))
+            p.contentView = NSHostingView(rootView: HUDView(hud: self, listener: state.listener, onStop: { [weak state] in state?.stop() }))
             panel = p
         }
         if let screen = NSScreen.main, let p = panel {

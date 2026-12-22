@@ -1,6 +1,7 @@
 import AVFoundation
 import Carbon.HIToolbox
 import Foundation
+import KestrelCore
 import Speech
 
 /// Push-to-talk speech input with Apple's Speech framework (on-device when the Mac supports it).
@@ -79,28 +80,362 @@ final class SpeechInput: ObservableObject {
     }
 }
 
-/// Reads replies aloud when "Speak replies" is on.
+/// Always-on listener for hands-free voice: one mic tap feeds a voice-activity detector, and
+/// speech recognition runs only while someone is talking. Never shares an engine with push-to-talk.
+@MainActor
+final class HandsFreeListener: ObservableObject {
+    @Published private(set) var isEnabled = false
+    @Published private(set) var isHearing = false
+    @Published private(set) var level: Float = 0
+    @Published private(set) var transcript = ""
+
+    var onSpeechStarted: (() -> Void)?
+    var onUtterance: ((String) -> Void)?
+
+    private let engine = AVAudioEngine()
+    private var pipe: HandsFreePipe?
+    private var recognizer: SFSpeechRecognizer?
+    private var request: SFSpeechAudioBufferRecognitionRequest?
+    private var task: SFSpeechRecognitionTask?
+    private var generation = 0
+    private var awaitingFinal = false
+    private var engineRunning = false
+
+    /// Turns hands-free on. Returns an error message if it can't.
+    func enable(localeID: String) -> String? {
+        guard Permissions.hasUsageDescriptions else {
+            return "Voice needs the built Kestrel.app (run scripts/build_app.sh), not a bare binary."
+        }
+        guard SFSpeechRecognizer.authorizationStatus() == .authorized,
+              AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
+            return "Allow Microphone and Speech Recognition in Kestrel's setup screen first."
+        }
+        let locale = localeID.isEmpty ? Locale.current : Locale(identifier: localeID)
+        guard let recognizer = SFSpeechRecognizer(locale: locale), recognizer.isAvailable else {
+            return "Speech recognition isn't available for \(locale.identifier) right now."
+        }
+        self.recognizer = recognizer
+        isEnabled = true
+        if let err = startEngine() {
+            isEnabled = false
+            return err
+        }
+        return nil
+    }
+
+    func disable() {
+        isEnabled = false
+        stopEngine()
+    }
+
+    /// Pauses the mic (while Kestrel speaks or push-to-talk is in use). Keeps `isEnabled`.
+    func suspend() {
+        guard isEnabled else { return }
+        stopEngine()
+    }
+
+    func resume() {
+        guard isEnabled, !engineRunning else { return }
+        if let err = startEngine() { print("Hands-free resume failed: \(err)") }
+    }
+
+    private func startEngine() -> String? {
+        guard !engineRunning else { return nil }
+        let pipe = HandsFreePipe()
+        pipe.onLevel = { [weak self] value in
+            Task { @MainActor [weak self] in self?.level = value }
+        }
+        pipe.onEvent = { [weak self, weak pipe] event in
+            Task { @MainActor [weak self, weak pipe] in
+                guard let self, let pipe else { return }
+                self.handle(event, from: pipe)
+            }
+        }
+        let input = engine.inputNode
+        let format = input.outputFormat(forBus: 0)
+        input.removeTap(onBus: 0)
+        input.installTap(onBus: 0, bufferSize: 1024, format: format, block: Self.makeTap(pipe))
+        engine.prepare()
+        do {
+            try engine.start()
+        } catch {
+            input.removeTap(onBus: 0)
+            return "The microphone didn't start: \(error.localizedDescription)"
+        }
+        self.pipe = pipe
+        engineRunning = true
+        return nil
+    }
+
+    private func stopEngine() {
+        if engineRunning {
+            engine.stop()
+            engine.inputNode.removeTap(onBus: 0)
+            engineRunning = false
+        }
+        pipe = nil
+        generation += 1   // ignore late results from the cancelled recognition
+        task?.cancel()
+        task = nil
+        request?.endAudio()
+        request = nil
+        awaitingFinal = false
+        isHearing = false
+        level = 0
+        transcript = ""
+    }
+
+    // Built outside the main actor: this block runs on the audio thread.
+    nonisolated private static func makeTap(_ pipe: HandsFreePipe) -> AVAudioNodeTapBlock {
+        { buffer, _ in pipe.process(buffer) }
+    }
+
+    nonisolated private static func makeHandler(_ owner: HandsFreeListener, generation: Int)
+        -> (SFSpeechRecognitionResult?, Error?) -> Void {
+        { [weak owner] result, error in
+            let text = result?.bestTranscription.formattedString
+            let final = (result?.isFinal ?? false) || error != nil
+            Task { @MainActor [weak owner] in owner?.recognized(text, final: final, generation: generation) }
+        }
+    }
+
+    private func handle(_ event: VoiceActivityEvent, from source: HandsFreePipe) {
+        guard source === pipe else { return }
+        switch event {
+        case .speechStarted:
+            if awaitingFinal { finishUtterance() }   // the user kept talking: flush the previous one
+            guard let recognizer else { return }
+            task?.cancel()
+            generation += 1
+            let request = SFSpeechAudioBufferRecognitionRequest()
+            request.shouldReportPartialResults = true
+            if recognizer.supportsOnDeviceRecognition { request.requiresOnDeviceRecognition = true }
+            request.addsPunctuation = true
+            self.request = request
+            transcript = ""
+            isHearing = true
+            task = recognizer.recognitionTask(with: request, resultHandler: Self.makeHandler(self, generation: generation))
+            source.attach(request)
+            onSpeechStarted?()
+        case .utteranceEnded, .tooLong:
+            guard isHearing else { return }
+            isHearing = false
+            request = nil   // the pipe already called endAudio()
+            awaitingFinal = true
+            let gen = generation
+            // Safety net if the recognizer never reports a final result.
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                guard let self, self.generation == gen, self.awaitingFinal else { return }
+                self.finishUtterance()
+            }
+        }
+    }
+
+    private func recognized(_ text: String?, final: Bool, generation gen: Int) {
+        guard gen == generation else { return }
+        if let text { transcript = text }
+        if final, awaitingFinal { finishUtterance() }
+    }
+
+    private func finishUtterance() {
+        guard awaitingFinal else { return }
+        awaitingFinal = false
+        task?.cancel()
+        task = nil
+        let text = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        transcript = ""
+        if !text.isEmpty { onUtterance?(text) }
+    }
+}
+
+/// Audio-thread half of hands-free: computes levels, runs the VAD, buffers pre-roll audio and
+/// feeds the active recognition request. All state is guarded by one lock.
+final class HandsFreePipe: @unchecked Sendable {
+    var onLevel: (@Sendable (Float) -> Void)?
+    var onEvent: (@Sendable (VoiceActivityEvent) -> Void)?
+
+    private let lock = NSLock()
+    private var vad = VoiceActivityDetector()
+    private var preRoll: [AVAudioPCMBuffer] = []
+    private var preRollSeconds: Double = 0
+    private var pending: [AVAudioPCMBuffer] = []
+    private var request: SFSpeechAudioBufferRecognitionRequest?
+    private var speaking = false
+    private var lastLevelSent: TimeInterval = 0
+    private let maxPreRoll: Double = 0.6
+
+    func process(_ buffer: AVAudioPCMBuffer) {
+        let level = Self.rms(buffer)
+        let now = ProcessInfo.processInfo.systemUptime
+        let seconds = buffer.format.sampleRate > 0 ? Double(buffer.frameLength) / buffer.format.sampleRate : 0
+        var event: VoiceActivityEvent?
+        var sendLevel = false
+
+        lock.lock()
+        event = vad.process(level: level, at: now)
+        switch event {
+        case .speechStarted?:
+            speaking = true
+            pending = preRoll + [buffer]
+            preRoll = []
+            preRollSeconds = 0
+        case .utteranceEnded?, .tooLong?:
+            request?.append(buffer)
+            request?.endAudio()
+            request = nil
+            pending = []
+            speaking = false
+        case nil:
+            if speaking {
+                if let request { request.append(buffer) } else { pending.append(buffer) }
+            } else {
+                preRoll.append(buffer)
+                preRollSeconds += seconds
+                while preRollSeconds > maxPreRoll, preRoll.count > 1 {
+                    let first = preRoll.removeFirst()
+                    preRollSeconds -= first.format.sampleRate > 0 ? Double(first.frameLength) / first.format.sampleRate : 0
+                }
+            }
+        }
+        if now - lastLevelSent > 0.05 { lastLevelSent = now; sendLevel = true }
+        lock.unlock()
+
+        if sendLevel { onLevel?(level) }
+        if let event { onEvent?(event) }
+    }
+
+    /// Hands over the recognition request for the current utterance, flushing buffered audio.
+    func attach(_ request: SFSpeechAudioBufferRecognitionRequest) {
+        lock.lock()
+        defer { lock.unlock() }
+        for b in pending { request.append(b) }
+        pending = []
+        if speaking {
+            self.request = request
+        } else {
+            request.endAudio()   // the utterance already ended before the request existed
+        }
+    }
+
+    private static func rms(_ buffer: AVAudioPCMBuffer) -> Float {
+        guard let data = buffer.floatChannelData, buffer.frameLength > 0 else { return 0 }
+        let n = Int(buffer.frameLength)
+        let samples = data[0]
+        var sum: Float = 0
+        for i in 0..<n { sum += samples[i] * samples[i] }
+        return (sum / Float(n)).squareRoot()
+    }
+}
+
+/// Reads replies aloud when "Speak replies" is on (or hands-free is on).
 @MainActor
 final class Speaker {
     private let synth = AVSpeechSynthesizer()
+    private let delegate = SpeakerDelegate()
+    private var pending = 0
 
-    func speak(_ text: String, localeID: String) {
+    /// Called on the main actor when everything queued has finished or been stopped.
+    var onFinished: (() -> Void)?
+    var isSpeaking: Bool { pending > 0 }
+
+    init() {
+        synth.delegate = delegate
+        delegate.onDone = Self.makeDone(self)
+    }
+
+    nonisolated private static func makeDone(_ owner: Speaker) -> @Sendable () -> Void {
+        { [weak owner] in Task { @MainActor [weak owner] in owner?.utteranceDone() } }
+    }
+
+    private func utteranceDone() {
+        guard pending > 0 else { return }
+        pending -= 1
+        if pending == 0 { onFinished?() }
+    }
+
+    /// Installed voices for the language of `localeID`, best quality first.
+    nonisolated static func voices(localeID: String) -> [AVSpeechSynthesisVoice] {
+        let code = languageCode(localeID)
+        return AVSpeechSynthesisVoice.speechVoices()
+            .filter { languageCode($0.language) == code }
+            .sorted { a, b in
+                let qa = rank(a.quality), qb = rank(b.quality)
+                return qa != qb ? qa > qb : a.name < b.name
+            }
+    }
+
+    nonisolated static func label(_ voice: AVSpeechSynthesisVoice) -> String {
+        let quality: String
+        switch voice.quality {
+        case .premium: quality = " (Premium)"
+        case .enhanced: quality = " (Enhanced)"
+        default: quality = ""
+        }
+        return "\(voice.name), \(voice.language)\(quality)"
+    }
+
+    nonisolated private static func rank(_ quality: AVSpeechSynthesisVoiceQuality) -> Int {
+        switch quality {
+        case .premium: return 2
+        case .enhanced: return 1
+        default: return 0
+        }
+    }
+
+    nonisolated private static func languageCode(_ id: String) -> String {
+        String(id.prefix { $0 != "-" && $0 != "_" }).lowercased()
+    }
+
+    /// The user's pick if it fits the language, else a premium or enhanced voice (own region first),
+    /// else the system's default voice for the locale.
+    nonisolated private static func voice(localeID: String, identifier: String) -> AVSpeechSynthesisVoice? {
+        if !identifier.isEmpty, let picked = AVSpeechSynthesisVoice(identifier: identifier),
+           localeID.isEmpty || languageCode(picked.language) == languageCode(localeID) {
+            return picked
+        }
+        guard !localeID.isEmpty else { return nil }
+        let tag = String(localeID.replacingOccurrences(of: "_", with: "-").prefix { $0 != "@" })
+        let good = voices(localeID: tag).filter { rank($0.quality) > 0 }
+        return good.first { $0.language.caseInsensitiveCompare(tag) == .orderedSame }
+            ?? good.first
+            ?? AVSpeechSynthesisVoice(language: tag)
+    }
+
+    func speak(_ text: String, localeID: String, voiceIdentifier: String = "",
+               rate: Float = AVSpeechUtteranceDefaultSpeechRate) {
         let u = AVSpeechUtterance(string: text)
-        if !localeID.isEmpty { u.voice = AVSpeechSynthesisVoice(language: localeID.replacingOccurrences(of: "_", with: "-")) }
+        u.voice = Self.voice(localeID: localeID, identifier: voiceIdentifier)
+        u.rate = rate
+        pending += 1
         synth.speak(u)
     }
 
-    func stop() { synth.stopSpeaking(at: .immediate) }
+    func stop() {
+        let was = pending > 0
+        pending = 0
+        synth.stopSpeaking(at: .immediate)
+        if was { onFinished?() }
+    }
+}
+
+private final class SpeakerDelegate: NSObject, AVSpeechSynthesizerDelegate {
+    var onDone: (@Sendable () -> Void)?
+
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) { onDone?() }
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) { onDone?() }
 }
 
 /// System-wide hotkeys with Carbon (no extra permission needed):
-/// hold ⌃⌥Space to talk, ⌃⌥Esc to stop the agent.
+/// hold ⌃⌥Space to talk, ⌃⌥Esc to stop the agent, ⌃Space to toggle hands-free voice.
 final class Hotkeys {
     static let talkID: UInt32 = 1
     static let stopID: UInt32 = 2
+    static let toggleHandsFreeID: UInt32 = 3
 
     var onTalk: ((Bool) -> Void)?   // true = pressed, false = released
     var onStop: (() -> Void)?
+    var onToggleHandsFree: (() -> Void)?
 
     private var refs: [EventHotKeyRef?] = []
     private var handler: EventHandlerRef?
@@ -123,9 +458,15 @@ final class Hotkeys {
 
         let signature = OSType(0x4B53_544C) // 'KSTL'
         let mods = UInt32(controlKey | optionKey)
-        for (code, id) in [(UInt32(kVK_Space), Hotkeys.talkID), (UInt32(kVK_Escape), Hotkeys.stopID)] {
+        let ctrl = UInt32(controlKey)
+        let keys: [(UInt32, UInt32, UInt32)] = [
+            (UInt32(kVK_Space), mods, Hotkeys.talkID),
+            (UInt32(kVK_Escape), mods, Hotkeys.stopID),
+            (UInt32(kVK_Space), ctrl, Hotkeys.toggleHandsFreeID),  // macOS may use ⌃Space for input sources
+        ]
+        for (code, modifiers, id) in keys {
             var ref: EventHotKeyRef?
-            RegisterEventHotKey(code, mods, EventHotKeyID(signature: signature, id: id), GetApplicationEventTarget(), 0, &ref)
+            RegisterEventHotKey(code, modifiers, EventHotKeyID(signature: signature, id: id), GetApplicationEventTarget(), 0, &ref)
             refs.append(ref)
         }
     }
@@ -134,6 +475,7 @@ final class Hotkeys {
         switch id {
         case Hotkeys.talkID: onTalk?(pressed)
         case Hotkeys.stopID: if pressed { onStop?() }
+        case Hotkeys.toggleHandsFreeID: if pressed { onToggleHandsFree?() }
         default: break
         }
     }

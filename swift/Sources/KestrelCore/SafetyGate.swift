@@ -29,12 +29,24 @@ public struct GateContext: Sendable {
     }
 }
 
+/// Guide: Kestrel only points, draws and talks. Act: it also operates the Mac.
+public enum AgentMode: String, Sendable, CaseIterable, Equatable {
+    case act, guide
+}
+
 public struct SafetyGate: Sendable {
-    public init() {}
+    public var mode: AgentMode
+
+    public init(mode: AgentMode = .act) {
+        self.mode = mode
+    }
 
     public func check(_ command: Command, _ ctx: GateContext) -> Verdict {
+        if mode == .guide, command.isAction {
+            return .deny("Guide mode: I can only point, draw and talk, not operate the Mac. Show the user where instead, with point, box or arrow.")
+        }
         switch command {
-        case .say, .ask, .note, .done, .wait, .move, .scroll:
+        case .say, .ask, .note, .done, .wait, .move, .scroll, .point, .box, .arrow, .clear, .remember:
             return .allow
         case .type(let text):
             return checkTyping(text, into: ctx.focused, ctx)

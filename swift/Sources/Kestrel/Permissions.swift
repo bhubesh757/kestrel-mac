@@ -17,7 +17,7 @@ final class Permissions: ObservableObject {
         var why: String {
             switch self {
             case .accessibility: return "Click, type and read buttons in other apps."
-            case .screen: return "See the screen so Gemini knows what to do."
+            case .screen: return "See the screen so the model knows what to do."
             case .microphone: return "Hear you while you hold ⌃⌥Space."
             case .speech: return "Turn your voice into text on this Mac."
             }
