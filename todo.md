@@ -33,6 +33,6 @@ Legend: [ ] open · [~] in progress · [x] done · owner = agent (model)
 - [x] C5 README/CHANGELOG/PRIVACY docs for 2.0
 
 ## D. Integration & verification — owner: lead (Opus)
-- [ ] D1 Review agent diffs, resolve AppState/Views overlap
-- [ ] D2 Push branch, get CI green (swift build + swift test + app bundle)
-- [ ] D3 Final review pass, update this file, open PR
+- [x] D1 Review agent diffs, resolve AppState/Views overlap
+- [x] D2 Push branch, get CI green (swift build + swift test + app bundle)
+- [x] D3 Final review pass, update this file, open PR
