@@ -200,7 +200,7 @@ final class GateRuleFamilyTests: XCTestCase {
 final class ContextBuilderMoreTests: XCTestCase {
     func testConversationNotesFocusPointerAndElementCap() {
         var elements: [ElementInfo] = []
-        for i in 1...70 {
+        for i in 1...(ContextBuilder.maxElementsListed + 10) {
             elements.append(ElementInfo(id: i, role: "AXButton", name: "B\(i)", centerX: 10, centerY: 10, isEnabled: i != 1))
         }
         let snap = Snapshot(id: 1, jpeg: Data(), imageWidth: 100, imageHeight: 100,
@@ -219,8 +219,8 @@ final class ContextBuilderMoreTests: XCTestCase {
         XCTAssertTrue(text.contains("Pointer at: 250 750"))
         XCTAssertTrue(text.contains("Focused: text area \"Body\" @ 500 500"))
         XCTAssertTrue(text.contains("#1 button \"B1\" @ 100 100 (disabled)"))
-        XCTAssertTrue(text.contains("#60 button"))
-        XCTAssertFalse(text.contains("#61 button"))
+        XCTAssertTrue(text.contains("#\(ContextBuilder.maxElementsListed) button"))
+        XCTAssertFalse(text.contains("#\(ContextBuilder.maxElementsListed + 1) button"))
         XCTAssertTrue(text.contains("more not listed"))
         XCTAssertTrue(text.contains("Done so far: nothing"))
         XCTAssertFalse(text.contains("Feedback:"))
