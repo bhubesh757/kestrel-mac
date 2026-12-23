@@ -4,6 +4,12 @@
 
 - Voice conversations: after you speak a command (mic button, floating bar or ⌃⌥Space), Kestrel keeps listening for the next one. No click and no wake word needed. When a task finishes it speaks the result, plays a soft tick and waits. Say “close”, “goodbye”, “that's all” or “stop listening” to end it. Commands like “close Chrome” still run as tasks.
 - Saying “close” also switches persistent hands-free off.
+- While Kestrel waits for your answer, only "close", "goodbye" or "stop listening" end the conversation, so an answer like "I'm done" is sent. "Close it", "exit" and "end" are treated as tasks.
+- With a wake word on, "close" only counts after the wake word.
+- Push-to-talk no longer loses your words: it waits for the recognizer's final text (up to 2.5 s) instead of cutting off after 0.6 s, reuses the recognizer between presses, and says why when nothing was heard. Pressing it while Kestrel speaks stops the speech first, so Kestrel never records itself.
+- Hands-free waits longer (2.5 s) for slow final results, and the "ready" tick plays before the mic reopens.
+- Kestrel's on-screen cursor is about a third smaller, with a softer glow.
+- The floating bar and the top listening bar show "Listening… say “close” to stop" during a conversation, with a × to end it.
 - New setting Voice › Conversation › “Keep listening after a spoken command” (on by default). A conversation is never saved, so Kestrel never starts listening by itself after a relaunch.
 
 ## 2.3.0

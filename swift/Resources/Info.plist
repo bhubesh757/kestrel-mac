@@ -32,7 +32,7 @@
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Kestrel listens while you hold Control-Option-Space so you can give it tasks by voice.</string>
+	<string>Kestrel listens when you talk to it (mic button, Control-Option-Space or hands-free) so you can give it tasks by voice. After a spoken command it keeps listening until you say close.</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 	<key>NSSpeechRecognitionUsageDescription</key>

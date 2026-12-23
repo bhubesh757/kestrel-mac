@@ -359,6 +359,7 @@ final class AppState: ObservableObject {
     func send(_ raw: String) {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !isRunning else { return }
+        waitingForAnswer = false
         let key = Keychain.read(for: provider) ?? ""
         guard !provider.needsKey || !key.isEmpty else {
             messages.append(ChatMessage(kind: .error, text: "Add your \(provider.serviceName) API key in Settings (⌘,) first."))
@@ -599,17 +600,19 @@ final class AppState: ObservableObject {
         conversation.append("User: \(task)")
         switch outcome {
         case .done(let summary):
-            if !summary.isEmpty, messages.last?.text != summary {
+            let isRepeat = messages.last?.text == summary
+            if !summary.isEmpty, !isRepeat {
                 messages.append(ChatMessage(kind: .assistant, text: summary))
             }
             conversation.append("Kestrel: \(summary.isEmpty ? "done" : summary)")
-            if voiceConversation, !summary.isEmpty { speakAloud(summary) }
+            if voiceConversation, !summary.isEmpty, !isRepeat { speakAloud(summary) }
             status = "Done"
         case .asked(let question):
             messages.append(ChatMessage(kind: .assistant, text: question))
             if speakReplies || handsFree { speakAloud(question) }
             conversation.append("Kestrel asked: \(question)")
             status = "Waiting for your answer"
+            waitingForAnswer = true
         case .stopped(let agentWhy):
             let why = stopReason ?? agentWhy
             messages.append(ChatMessage(kind: .notice, text: why))
@@ -716,7 +719,9 @@ final class AppState: ObservableObject {
     // MARK: Voice
 
     func startListening() {
-        guard !isRunning else { return }
+        guard !isRunning, !speech.isStopping else { return }
+        announceListeningAfterSpeech = false
+        speaker.stop()       // the mic must not record Kestrel's own voice
         listener.suspend()   // push-to-talk and hands-free never share the mic
         if let err = speech.start(localeID: speechLocale) {
             messages.append(ChatMessage(kind: .error, text: err))
@@ -729,16 +734,22 @@ final class AppState: ObservableObject {
 
     func stopListeningAndSend() async {
         guard speech.isListening else { return }
+        let held = speech.heldSeconds
+        status = "Hearing the last words…"
         let text = await speech.stop()
         status = "Ready"
-        resumeHandsFreeIfIdle()
         if text.isEmpty {
-            messages.append(ChatMessage(kind: .notice, text: "I didn't catch anything."))
-        } else if VoiceCommandWords.isClose(text) {
+            resumeHandsFreeIfIdle()
+            let hint = held < 0.6 ? " Keep the mic on while you talk."
+                : (speech.lastError.map { " (\($0))" } ?? "")
+            messages.append(ChatMessage(kind: .notice, text: "I didn't catch anything.\(hint)"))
+        } else if isCloseCommand(text) {
             endVoiceConversation()
         } else {
+            resumeHandsFreeIfIdle()
             send(text)
-            startVoiceConversationIfWanted()
+            // Only when the task really started (send stops early without a key or permission).
+            if isRunning { startVoiceConversationIfWanted() }
         }
     }
 
@@ -774,7 +785,15 @@ final class AppState: ObservableObject {
     private func configureHandsFree() {
         listener.onSpeechStarted = { NSSound(named: "Pop")?.play() }
         listener.onUtterance = { [weak self] text in self?.handleUtterance(text) }
-        speaker.onFinished = { [weak self] in self?.resumeHandsFreeIfIdle() }
+        speaker.onFinished = { [weak self] in
+            guard let self else { return }
+            if self.announceListeningAfterSpeech {
+                self.announceListeningAfterSpeech = false
+                self.announceListening()
+            } else {
+                self.resumeHandsFreeIfIdle()
+            }
+        }
         if handsFree, let err = listener.enable(localeID: speechLocale) {
             handsFree = false
             messages.append(ChatMessage(kind: .error, text: "Hands-free voice is off: \(err)"))
@@ -815,11 +834,22 @@ final class AppState: ObservableObject {
         }
         voiceConversation = true
         handsFree = true
+        if speaker.isSpeaking { listener.suspend() }   // resumes when the speech ends
     }
 
-    private func outcomeIsQuestion(_ outcome: AgentOutcome) -> Bool {
-        if case .asked = outcome { return true }
-        return false
+    private var announceListeningAfterSpeech = false
+    /// The last task ended with a question: the next utterance is probably the answer.
+    private var waitingForAnswer = false
+
+    /// Ready for the next command: a soft tick first, then the mic opens, so it doesn't hear the tick.
+    private func announceListening() {
+        guard handsFree, !isRunning else { resumeHandsFreeIfIdle(); return }
+        status = "Listening for your next command. Say “close” to stop."
+        NSSound(named: "Tink")?.play()
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            self?.resumeHandsFreeIfIdle()
+        }
     }
 
     /// "close", "goodbye", "that's all": stop listening. A running task carries on.
@@ -835,7 +865,7 @@ final class AppState: ObservableObject {
             if !wasConversation { UserDefaults.standard.set(false, forKey: "handsFree") }
         }
         NSSound(named: "Bottle")?.play()
-        messages.append(ChatMessage(kind: .notice, text: "Voice closed. Click the mic or press ⌃Space to talk again."))
+        messages.append(ChatMessage(kind: .notice, text: "Voice closed. Click the mic or hold ⌃⌥Space to talk again."))
         if !isRunning { status = "Ready" }
     }
 
@@ -856,11 +886,17 @@ final class AppState: ObservableObject {
         speakAloud("Hi, I'm Kestrel.")
     }
 
+    /// "close", "goodbye"… While Kestrel waits for an answer only the unmistakable ones count,
+    /// so an answer like "I'm done" is sent, not taken as goodbye.
+    private func isCloseCommand(_ text: String) -> Bool {
+        waitingForAnswer ? VoiceCommandWords.isExplicitClose(text) : VoiceCommandWords.isClose(text)
+    }
+
     private func handleUtterance(_ raw: String) {
         var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
-        if VoiceCommandWords.isClose(text) { endVoiceConversation(); return }
         if wakeWordRequired && !voiceConversation {
+            // With a wake word, "close" counts only after it: someone in the room saying "bye" isn't for Kestrel.
             guard let rest = VoiceCommandWords.stripWakeWord(text, wakeWord: wakeWord) else {
                 // Stopping never needs the wake word.
                 if isRunning, VoiceCommandWords.isStop(text) { stop() }
@@ -869,6 +905,7 @@ final class AppState: ObservableObject {
             text = rest
             if text.isEmpty { status = "Yes? Say a command after “\(wakeWord)”"; return }
         }
+        if isCloseCommand(text) { endVoiceConversation(); return }
         NSSound(named: "Bottle")?.play()
         if VoiceCommandWords.isStop(text) {
             if isRunning { stop() } else { speaker.stop() }
@@ -885,12 +922,14 @@ final class AppState: ObservableObject {
     /// After a task: drop queued speech if it was stopped, otherwise send it as the next task.
     private func handsFreeDidFinish(_ outcome: AgentOutcome) {
         if case .stopped = outcome { queuedUtterances = [] }
-        if handsFree {
-            resumeHandsFreeIfIdle()
-            if queuedUtterances.isEmpty, !(outcomeIsQuestion(outcome)) {
-                status = "Listening for your next command. Say “close” to stop."
-                NSSound(named: "Tink")?.play()
+        if handsFree, queuedUtterances.isEmpty, case .done = outcome {
+            if speaker.isSpeaking {
+                announceListeningAfterSpeech = true   // done in speaker.onFinished
+            } else {
+                announceListening()
             }
+        } else {
+            resumeHandsFreeIfIdle()
         }
         guard !queuedUtterances.isEmpty else { return }
         let next = queuedUtterances.joined(separator: ". ")

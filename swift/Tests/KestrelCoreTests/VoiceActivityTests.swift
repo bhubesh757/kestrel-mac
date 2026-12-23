@@ -106,7 +106,7 @@ final class VoiceActivityTests: XCTestCase {
     func testIsCloseEndsConversation() {
         for phrase in ["close", "Close.", "Kestrel, close", "close Kestrel", "Hey Kestrel close",
                        "goodbye", "Bye!", "that's all", "Thats all", "thank you, that's all",
-                       "stop listening", "I'm done", "exit", "go to sleep"] {
+                       "stop listening", "I'm done", "go to sleep"] {
             XCTAssertTrue(VoiceCommandWords.isClose(phrase), phrase)
         }
     }

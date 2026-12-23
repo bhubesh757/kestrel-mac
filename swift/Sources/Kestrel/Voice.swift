@@ -14,10 +14,21 @@ final class SpeechInput: ObservableObject {
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
     private var recognizer: SFSpeechRecognizer?
+    private var recognizerLocale: String?
+    private var session = 0
+    private var gotFinal = false
+    private(set) var isStopping = false
+    private var finalWaiter: CheckedContinuation<Void, Never>?
+    /// The recognizer's last error, shown when nothing was heard.
+    private(set) var lastError: String?
+    private var startedAt: Date?
+
+    /// Seconds since listening started (0 when not listening).
+    var heldSeconds: TimeInterval { startedAt.map { Date().timeIntervalSince($0) } ?? 0 }
 
     /// Starts listening. Returns an error message if it can't.
     func start(localeID: String) -> String? {
-        guard !isListening else { return nil }
+        guard !isListening, !isStopping else { return nil }
         guard Permissions.hasUsageDescriptions else {
             return "Voice needs the built Kestrel.app (run scripts/build_app.sh), not a bare binary."
         }
@@ -26,10 +37,17 @@ final class SpeechInput: ObservableObject {
             return "Allow Microphone and Speech Recognition in Kestrel's setup screen first."
         }
         let locale = localeID.isEmpty ? Locale.current : Locale(identifier: localeID)
-        guard let recognizer = SFSpeechRecognizer(locale: locale), recognizer.isAvailable else {
+        // Reused between presses: a fresh recognizer makes the first words slow to arrive.
+        if recognizerLocale != localeID || recognizer == nil {
+            recognizer = SFSpeechRecognizer(locale: locale)
+            recognizerLocale = localeID
+        }
+        guard let recognizer, recognizer.isAvailable else {
             return "Speech recognition isn't available for \(locale.identifier) right now."
         }
-        self.recognizer = recognizer
+        session += 1
+        gotFinal = false
+        lastError = nil
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
         if recognizer.supportsOnDeviceRecognition { request.requiresOnDeviceRecognition = true }
@@ -39,6 +57,9 @@ final class SpeechInput: ObservableObject {
 
         let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
+        guard format.sampleRate > 0, format.channelCount > 0 else {
+            return "No microphone input is available right now."
+        }
         input.removeTap(onBus: 0)
         input.installTap(onBus: 0, bufferSize: 1024, format: format, block: Self.makeTap(request))
         engine.prepare()
@@ -48,7 +69,8 @@ final class SpeechInput: ObservableObject {
             input.removeTap(onBus: 0)
             return "The microphone didn't start: \(error.localizedDescription)"
         }
-        task = recognizer.recognitionTask(with: request, resultHandler: Self.makeHandler(self))
+        task = recognizer.recognitionTask(with: request, resultHandler: Self.makeHandler(self, session: session))
+        startedAt = Date()
         isListening = true
         return nil
     }
@@ -58,24 +80,53 @@ final class SpeechInput: ObservableObject {
         { buffer, _ in request.append(buffer) }
     }
 
-    nonisolated private static func makeHandler(_ owner: SpeechInput) -> (SFSpeechRecognitionResult?, Error?) -> Void {
-        { [weak owner] result, _ in
-            guard let text = result?.bestTranscription.formattedString else { return }
-            Task { @MainActor [weak owner] in owner?.transcript = text }
+    nonisolated private static func makeHandler(_ owner: SpeechInput, session: Int)
+        -> (SFSpeechRecognitionResult?, Error?) -> Void {
+        { [weak owner] result, error in
+            let text = result?.bestTranscription.formattedString
+            let final = (result?.isFinal ?? false) || error != nil
+            let message = error.map { ($0 as NSError).localizedDescription }
+            Task { @MainActor [weak owner] in
+                owner?.recognized(text, final: final, error: message, session: session)
+            }
         }
     }
 
-    /// Stops listening and returns the final text after a short grace period for the last words.
+    private func recognized(_ text: String?, final: Bool, error: String?, session s: Int) {
+        guard s == session else { return }   // a late result from an earlier press
+        if let text, !text.isEmpty { transcript = text }   // never replace good words with nothing
+        if let error { lastError = error }
+        if final {
+            gotFinal = true
+            finalWaiter?.resume()
+            finalWaiter = nil
+        }
+    }
+
+    /// Stops listening and waits (at most 2.5 s) for the recognizer's final text.
     func stop() async -> String {
         guard isListening else { return transcript }
+        isListening = false
+        isStopping = true
+        defer { isStopping = false; startedAt = nil }
         engine.stop()
         engine.inputNode.removeTap(onBus: 0)
         request?.endAudio()
-        try? await Task.sleep(nanoseconds: 600_000_000)
+        if !gotFinal {
+            let s = session
+            await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+                finalWaiter = c
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: 2_500_000_000)
+                    guard let self, self.session == s, let w = self.finalWaiter else { return }
+                    self.finalWaiter = nil
+                    w.resume()
+                }
+            }
+        }
         task?.cancel()
         task = nil
         request = nil
-        isListening = false
         return transcript.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
@@ -225,7 +276,7 @@ final class HandsFreeListener: ObservableObject {
             let gen = generation
             // Safety net if the recognizer never reports a final result.
             Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                try? await Task.sleep(nanoseconds: 2_500_000_000)
                 guard let self, self.generation == gen, self.awaitingFinal else { return }
                 self.finishUtterance()
             }

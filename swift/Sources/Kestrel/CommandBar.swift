@@ -35,6 +35,8 @@ final class CommandBarController {
     func attach(state: AppState) {
         guard self.state == nil else { return }
         self.state = state
+        // The listening bar's × needs the state too; AppState attaches both during start().
+        ListeningBarController.appState = state
         let p = Panel(contentRect: NSRect(x: 0, y: 0, width: Self.width, height: height(rows: 0)),
                       styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         p.isFloatingPanel = true
@@ -44,7 +46,7 @@ final class CommandBarController {
         p.isOpaque = false
         p.backgroundColor = .clear
         p.hasShadow = false
-        let view = CommandBarView(model: model, state: state, speech: state.speech,
+        let view = CommandBarView(model: model, state: state, speech: state.speech, listener: state.listener,
                                   onSubmit: { [weak self] text in self?.submit(text) },
                                   onClose: { [weak self] in self?.close(dismiss: true) },
                                   onToggleMode: { [weak self] in self?.toggleMode() })
@@ -295,6 +297,7 @@ struct CommandBarView: View {
     @ObservedObject var model: CommandBarModel
     @ObservedObject var state: AppState
     @ObservedObject var speech: SpeechInput
+    @ObservedObject var listener: HandsFreeListener
     let onSubmit: (String) -> Void
     let onClose: () -> Void
     let onToggleMode: () -> Void
@@ -327,6 +330,15 @@ struct CommandBarView: View {
 
     // MARK: Pill
 
+    /// The mic stays on for the next command (a voice conversation or hands-free) and no task runs.
+    private var conversing: Bool { (state.voiceConversation || state.handsFree) && !state.isRunning }
+
+    /// What hands-free is hearing right now; typed text takes precedence.
+    private var heard: String {
+        guard conversing, listener.isHearing, model.query.isEmpty else { return "" }
+        return listener.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     private var pill: some View {
         HStack(spacing: 8) {
             if speech.isListening {
@@ -337,13 +349,31 @@ struct CommandBarView: View {
                     .truncationMode(.head)
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else {
+                if conversing {
+                    Circle()
+                        .fill(Color.green)
+                        .frame(width: 8, height: 8)
+                        .accessibilityHidden(true)
+                }
                 TextField("", text: $model.query,
-                          prompt: Text("Control computer").foregroundColor(Color.white.opacity(0.45)))
+                          prompt: Text(conversing ? "Listening\u{2026} say \u{201C}close\u{201D} to stop" : "Control computer")
+                              .foregroundColor(Color.white.opacity(conversing ? 0.8 : 0.45)))
                     .textFieldStyle(.plain)
                     .font(.system(size: 14))
                     .foregroundStyle(Color.white)
                     .focused($focused)
                     .frame(maxWidth: .infinity)
+                    // Hidden, not removed, so the field keeps the keyboard focus.
+                    .opacity(heard.isEmpty ? 1 : 0)
+                    .overlay(alignment: .leading) {
+                        if !heard.isEmpty {
+                            Text(heard)
+                                .font(.system(size: 14))
+                                .foregroundStyle(Color.white)
+                                .lineLimit(1)
+                                .truncationMode(.head)
+                        }
+                    }
             }
             Button {
                 state.toggleListening()
@@ -371,7 +401,9 @@ struct CommandBarView: View {
     }
 
     private var closeButton: some View {
-        Button(action: onClose) {
+        Button {
+            if conversing { state.endVoiceConversation() } else { onClose() }
+        } label: {
             Image(systemName: "xmark")
                 .font(.system(size: 7, weight: .heavy))
                 .foregroundStyle(Color.black.opacity(0.8))
@@ -381,7 +413,8 @@ struct CommandBarView: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .help("Close")
+        .help(conversing ? "Stop listening" : "Close")
+        .accessibilityLabel(conversing ? "Stop listening" : "Close")
     }
 
     // MARK: Below the pill
