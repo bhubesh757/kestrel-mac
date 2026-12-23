@@ -365,7 +365,7 @@ final class ScriptedDesktop: Desktop, @unchecked Sendable {
     var failSnapshot = false
     var failPerform = false
     var onPerform: (() -> Void)?
-    /// One element by default: a sparse list, so every step gets a screenshot unless a test adds more.
+    /// One element by default: a sparse list, so every step right after an action gets a screenshot unless a test adds more.
     var elements = [ElementInfo(id: 7, role: "AXButton", name: "Send", centerX: 1, centerY: 1)]
     /// The includeImage flag of every snapshot call, in order.
     var imageRequests: [Bool] = []

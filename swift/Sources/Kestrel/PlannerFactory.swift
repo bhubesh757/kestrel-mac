@@ -2,7 +2,18 @@ import Foundation
 import KestrelCore
 
 enum PlannerFactory {
+    /// The planner for one provider and model, metered so each call shows in Settings › Usage.
     static func make(provider: LLMProvider, model: String, key: String, baseURL: String) -> any PlannerModel {
+        let name = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolved = name.isEmpty ? provider.defaultModel : name
+        return MeteredPlanner(wrapping: makeRaw(provider: provider, model: resolved, key: key, baseURL: baseURL),
+                              label: label(provider: provider, model: resolved),
+                              provider: provider.serviceName, model: resolved,
+                              report: UsageStore.sink)
+    }
+
+    /// The bare client, without metering.
+    static func makeRaw(provider: LLMProvider, model: String, key: String, baseURL: String) -> any PlannerModel {
         let name = model.trimmingCharacters(in: .whitespacesAndNewlines)
         let model = name.isEmpty ? provider.defaultModel : name
         switch provider {

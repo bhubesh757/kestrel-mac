@@ -92,9 +92,34 @@ final class AppState: ObservableObject {
         didSet { UserDefaults.standard.set(pauseOnTakeover, forKey: "pauseOnTakeover") }
     }
     @Published var speakReplies: Bool { didSet { defaults.set(speakReplies, forKey: "speakReplies") } }
+    /// When the agent may capture the screen (Settings › Agent). Default: only when needed.
+    @Published var screenshotPolicy: LookMode =
+        LookMode(rawValue: UserDefaults.standard.string(forKey: "screenshotPolicy") ?? "") ?? .whenNeeded {
+        didSet { UserDefaults.standard.set(screenshotPolicy.rawValue, forKey: "screenshotPolicy") }
+    }
     @Published var showListeningBar: Bool = UserDefaults.standard.object(forKey: "showListeningBar") as? Bool ?? true {
         didSet { UserDefaults.standard.set(showListeningBar, forKey: "showListeningBar") }
     }
+    /// ⌥Space opens the command bar (CommandBar.swift).
+    @Published var commandBarEnabled: Bool = UserDefaults.standard.object(forKey: "commandBarEnabled") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(commandBarEnabled, forKey: "commandBarEnabled")
+            if started { hotkeys.setOptional(Hotkeys.commandBarID, enabled: commandBarEnabled) }
+        }
+    }
+    /// ⌃⌥T opens text actions on the selected text (TextActions.swift).
+    @Published var textActionsEnabled: Bool = UserDefaults.standard.object(forKey: "textActionsEnabled") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(textActionsEnabled, forKey: "textActionsEnabled")
+            if started { hotkeys.setOptional(Hotkeys.textActionsID, enabled: textActionsEnabled) }
+        }
+    }
+    /// Keep the floating command bar docked at the bottom of the screen (hidden while a task runs).
+    @Published var showFloatingBar: Bool = UserDefaults.standard.object(forKey: "showFloatingBar") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(showFloatingBar, forKey: "showFloatingBar") }
+    }
+    let commandBar = CommandBarController()
+    let textActions = TextActionsController()
     @Published var speechLocale: String { didSet { defaults.set(speechLocale, forKey: "speechLocale") } }
     @Published var mode: AgentMode { didSet { defaults.set(mode.rawValue, forKey: "agentMode") } }
     @Published var actionSpeed: ActionSpeed {
@@ -105,6 +130,11 @@ final class AppState: ObservableObject {
     }
     @Published var customInstructions: String { didSet { defaults.set(customInstructions, forKey: "customInstructions") } }
     @Published private(set) var memory: [String] { didSet { defaults.set(memory, forKey: "memory") } }
+    /// Saved tasks (Routines.swift). Saved to routines.json on every change.
+    @Published var routines: [Routine] = RoutineStore.load() { didSet { RoutineStore.save(routines) } }
+    /// The routine open in the editor sheet; nil when closed.
+    @Published var editingRoutine: Routine?
+    let routineScheduler = RoutineScheduler()
 
     let permissions = Permissions()
     let speech = SpeechInput()
@@ -169,6 +199,7 @@ final class AppState: ObservableObject {
     func start() {
         guard !started else { return }
         started = true
+        routineScheduler.start(self)
         escape.onSingle = { OverlayController.shared.clear() }
         escape.onDouble = { [weak self] in self?.stop() }
         escape.install()
@@ -182,7 +213,18 @@ final class AppState: ObservableObject {
         }
         hotkeys.onStop = { [weak self] in self?.stop() }
         hotkeys.onToggleHandsFree = { [weak self] in self?.toggleHandsFree() }
+        hotkeys.onCommandBar = { [weak self] in
+            guard let self, self.commandBarEnabled else { return }
+            self.commandBar.toggle()
+        }
+        hotkeys.onTextActions = { [weak self] in
+            guard let self, self.textActionsEnabled else { return }
+            self.textActions.show(state: self)
+        }
         hotkeys.register()
+        hotkeys.setOptional(Hotkeys.commandBarID, enabled: commandBarEnabled)
+        hotkeys.setOptional(Hotkeys.textActionsID, enabled: textActionsEnabled)
+        commandBar.attach(state: self)
         configureHandsFree()
         activationObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
@@ -278,14 +320,34 @@ final class AppState: ObservableObject {
         guard entries.count > 1 else {
             return PlannerFactory.make(provider: first.provider, model: first.model, key: first.key, baseURL: first.baseURL)
         }
-        return FallbackPlanner(entries: entries) { [weak self] from, to, reason in
+        return FallbackPlanner(entries: entries, onSwitch: { [weak self] from, to, reason in
             Task { @MainActor in
                 guard let self else { return }
                 self.activeProviderLabel = to
                 self.messages.append(ChatMessage(kind: .notice, text: "\(from): \(reason) — switched to \(to)."))
                 self.status = "Switched to \(to)"
             }
+        }, shouldSkip: { UsageStore.isCoolingDown($0) })
+    }
+
+    /// A text-only planner for one-shot jobs (text actions): the questions route first, then the main model
+    /// and the auto-switch chain. Adds nothing to the chat. Nil when no model is ready.
+    func makeTextPlanner() -> (any PlannerModel)? {
+        let d = defaults
+        var first = (provider: provider, model: model, key: Keychain.read(for: provider) ?? "", baseURL: baseURL)
+        if let r = routedModel(for: .chat) {
+            first = (r.provider, r.model, r.key, r.provider == provider ? baseURL : Self.storedBaseURL(r.provider, d))
         }
+        guard !first.provider.needsKey || !first.key.isEmpty else { return nil }
+        let single = PlannerFactory.make(provider: first.provider, model: first.model, key: first.key, baseURL: first.baseURL)
+        guard autoSwitch else { return single }
+        let entries = PlannerFactory.makeChain(
+            primary: first.provider, primaryModel: first.model, primaryKey: first.key, primaryBaseURL: first.baseURL,
+            order: [provider] + fallbackOrder, includeLocal: useLocalFallback || provider == .openaiCompatible,
+            key: { Keychain.read(for: $0) },
+            model: { Self.storedModel($0, d) },
+            baseURL: { Self.storedBaseURL($0, d) })
+        return entries.count > 1 ? FallbackPlanner(entries: entries) : single
     }
 
     func sendDraft() {
@@ -305,7 +367,7 @@ final class AppState: ObservableObject {
         }
         permissions.refresh()
         guard permissions.allRequiredGranted else {
-            messages.append(ChatMessage(kind: .error, text: "Allow Accessibility and Screen Recording first. Then quit and reopen Kestrel."))
+            messages.append(ChatMessage(kind: .error, text: "Allow Accessibility first. Then quit and reopen Kestrel."))
             showSetup = true
             return
         }
@@ -319,7 +381,8 @@ final class AppState: ObservableObject {
         let config = AgentConfig(maxTurns: maxSteps, settleMilliseconds: actionSpeed.settleMilliseconds,
                                  languageHint: languageName(speechLocale),
                                  installedApps: AppCatalog.names(), mode: mode,
-                                 customInstructions: customInstructions, memory: memory)
+                                 customInstructions: customInstructions, memory: memory,
+                                 lookMode: screenshotPolicy)
         let planner = makePlanner(key: key, task: text)
         let agent = Agent(model: planner, desktop: desktop,
                           confirmer: AlertConfirmer(state: self), observer: UIObserver(state: self), config: config)

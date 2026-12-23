@@ -432,13 +432,36 @@ final class Hotkeys {
     static let talkID: UInt32 = 1
     static let stopID: UInt32 = 2
     static let toggleHandsFreeID: UInt32 = 3
+    static let commandBarID: UInt32 = 4     // ⌥Space, optional (see setOptional)
+    static let textActionsID: UInt32 = 5    // ⌃⌥T, optional
 
     var onTalk: ((Bool) -> Void)?   // true = pressed, false = released
     var onStop: (() -> Void)?
     var onToggleHandsFree: (() -> Void)?
+    var onCommandBar: (() -> Void)?
+    var onTextActions: (() -> Void)?
 
     private var refs: [EventHotKeyRef?] = []
     private var handler: EventHandlerRef?
+    /// Hotkeys the user can turn off in Settings, by id.
+    private var optionalRefs: [UInt32: EventHotKeyRef] = [:]
+
+    /// Turns ⌥Space (command bar) or ⌃⌥T (text actions) on or off. Call after `register()`.
+    /// Off really unregisters, so ⌥Space types a non-breaking space again.
+    func setOptional(_ id: UInt32, enabled: Bool) {
+        if let ref = optionalRefs.removeValue(forKey: id) { UnregisterEventHotKey(ref) }
+        guard enabled else { return }
+        let combo: (code: UInt32, modifiers: UInt32)
+        switch id {
+        case Hotkeys.commandBarID: combo = (UInt32(kVK_Space), UInt32(optionKey))
+        case Hotkeys.textActionsID: combo = (UInt32(kVK_ANSI_T), UInt32(controlKey | optionKey))
+        default: return
+        }
+        var ref: EventHotKeyRef?
+        RegisterEventHotKey(combo.code, combo.modifiers, EventHotKeyID(signature: OSType(0x4B53_544C), id: id),
+                            GetApplicationEventTarget(), 0, &ref)
+        if let ref { optionalRefs[id] = ref }
+    }
 
     func register() {
         var types = [EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)),
@@ -476,12 +499,15 @@ final class Hotkeys {
         case Hotkeys.talkID: onTalk?(pressed)
         case Hotkeys.stopID: if pressed { onStop?() }
         case Hotkeys.toggleHandsFreeID: if pressed { onToggleHandsFree?() }
+        case Hotkeys.commandBarID: if pressed { onCommandBar?() }
+        case Hotkeys.textActionsID: if pressed { onTextActions?() }
         default: break
         }
     }
 
     deinit {
         refs.compactMap { $0 }.forEach { UnregisterEventHotKey($0) }
+        optionalRefs.values.forEach { UnregisterEventHotKey($0) }
         if let handler { RemoveEventHandler(handler) }
     }
 }

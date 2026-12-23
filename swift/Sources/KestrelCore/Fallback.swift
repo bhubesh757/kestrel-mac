@@ -33,13 +33,36 @@ public final class FallbackPlanner: PlannerModel, @unchecked Sendable {
     public let entries: [FallbackEntry]
     /// Called with (from label, to label, reason) on each switch, from a background task.
     private let onSwitch: (@Sendable (String, String, String) -> Void)?
+    /// When set, a call doesn't start on an entry whose label this returns true for (for example a model
+    /// cooling down after a per-minute limit); it starts from the next one instead. Skipped entries are still
+    /// tried last, so nothing is lost when every entry is cooling down.
+    private let shouldSkip: (@Sendable (String) -> Bool)?
     private let lock = NSLock()
     private var current = 0
 
-    public init(entries: [FallbackEntry], onSwitch: (@Sendable (String, String, String) -> Void)? = nil) {
+    public init(entries: [FallbackEntry], onSwitch: (@Sendable (String, String, String) -> Void)? = nil,
+                shouldSkip: (@Sendable (String) -> Bool)? = nil) {
         precondition(!entries.isEmpty, "FallbackPlanner needs at least one planner")
         self.entries = entries
         self.onSwitch = onSwitch
+        self.shouldSkip = shouldSkip
+    }
+
+    /// The index a call starts from: the current entry, or the first after it that `shouldSkip` lets through.
+    private func startIndex() -> Int {
+        let from = currentIndex
+        guard let skip = shouldSkip, entries.count > 1 else { return from }
+        for offset in 0..<entries.count {
+            let index = (from + offset) % entries.count
+            if !skip(entries[index].label) {
+                if index != from {
+                    setCurrent(index)
+                    onSwitch?(entries[from].label, entries[index].label, "cooling down after a limit")
+                }
+                return index
+            }
+        }
+        return from
     }
 
     /// The index of the planner the next call starts from.
@@ -58,7 +81,7 @@ public final class FallbackPlanner: PlannerModel, @unchecked Sendable {
     public func stream(system: String, turns: [ChatTurn]) -> AsyncThrowingStream<String, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
-                let start = self.currentIndex
+                let start = self.startIndex()
                 let count = self.entries.count
                 var tried: [String] = []
                 var lastError: Error?

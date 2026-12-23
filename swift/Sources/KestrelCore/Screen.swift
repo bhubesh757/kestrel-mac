@@ -54,10 +54,13 @@ public struct ElementInfo: Equatable, Sendable {
     public var isSecure: Bool        // password field
     public var inDialog: Bool        // inside a sheet or dialog
     public var isEnabled: Bool
+    /// Current value of a text field, checkbox or slider when it differs from the name (never for password fields).
+    public var value: String?
 
     public init(id: Int, role: String, subrole: String? = nil, name: String, centerX: Double, centerY: Double,
-                isSecure: Bool = false, inDialog: Bool = false, isEnabled: Bool = true) {
+                isSecure: Bool = false, inDialog: Bool = false, isEnabled: Bool = true, value: String? = nil) {
         self.id = id
+        self.value = isSecure ? nil : value
         self.role = role
         self.subrole = subrole
         self.name = name
@@ -98,10 +101,20 @@ public struct Snapshot: Sendable {
     public var cursor: (x: Double, y: Double)?
     /// Title of the frontmost window, when accessibility reports one.
     public var windowTitle: String?
+    /// Other windows visible on screen, as "App — Title" (names only, read without any screen capture).
+    public var visibleWindows: [String]
+    /// The page URL of a browser window, or the document of the focused window, when accessibility reports it.
+    public var url: String?
+    /// Text selected in the focused element (never read from password fields).
+    public var selectedText: String?
 
     public init(id: Int, jpeg: Data, imageWidth: Int, imageHeight: Int, display: ScreenRect, appName: String,
                 bundleID: String? = nil, focused: ElementInfo? = nil, elements: [ElementInfo] = [],
-                elementsTruncated: Bool = false, cursor: (x: Double, y: Double)? = nil, windowTitle: String? = nil) {
+                elementsTruncated: Bool = false, cursor: (x: Double, y: Double)? = nil, windowTitle: String? = nil,
+                visibleWindows: [String] = [], url: String? = nil, selectedText: String? = nil) {
+        self.visibleWindows = visibleWindows
+        self.url = url
+        self.selectedText = selectedText
         self.id = id
         self.jpeg = jpeg
         self.imageWidth = imageWidth

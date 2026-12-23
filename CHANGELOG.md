@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.3.0
+
+- Usage & limits: a new Settings › Usage tab shows, per provider, requests, estimated tokens in and out, limit hits, errors and median latency for today or the last 7 days, with a bar chart of requests per provider per day. A short summary sits at the top of Settings › AI Models. Records stay on your Mac for 30 days (usage.json); "Reset usage" clears them.
+- "Test all keys" checks every saved key at once (Claude excepted) and shows ✓ or why it failed ("key rejected", "can't connect"); missing keys link to the provider's key page.
+- After a provider hits a rate limit it cools down for a minute, and auto-switch starts the next task from the next model in line instead of hitting the limit again.
+- Routines: save a task and run it again with one click from the top of the sidebar or the menu bar. Each routine has a name, icon, task text (several lines run as one task) and Act or Guide mode. Right-click to edit, duplicate or delete; "Save from current chat's last task" fills in what you just asked.
+- Routines can run on a schedule: daily, weekdays, weekly or every N minutes (15 or more). Kestrel runs them when it's open and free, waits if a task is running, skips runs missed while the Mac was asleep, and shows a notification "Kestrel ran …".
+- Three example routines to start with (schedules off): Morning brief, Focus mode and Play Tamil hits.
+- No more screen-recording indicator right after you send a task: Kestrel now reads the screen through Accessibility (up to 120 elements with values, the page URL, selected text and the other visible windows) and captures a screenshot only when it writes `look`, when a page has too few readable elements right after an action, or after two failed actions. Questions never capture. New setting Agent › Screenshots: Never (accessibility only), Only when needed (default) or Every step. Screen Recording permission is now optional.
+- Floating bar: a small dark pill above the Dock ("Control computer"). Type a task and press Return, or tap the mic to talk and see the words as you speak. ⌥Space focuses it from any app; Esc or a click elsewhere puts it away, × hides it until the next ⌥Space. While you type, up to 4 recent tasks and routines appear above it (↑/↓, Return). ⌘G switches Act/Guide. It stays out of the way while a task runs. Settings › General › Shortcuts: "Show the floating bar at all times" (on by default).
+- Text actions: select text in any app and press ⌃⌥T for Summarize, Explain, Translate to English, Translate to Tamil, Fix grammar, Make shorter or Reply draft. One quick text-only model call (no screenshot), streamed into a small panel next to the mouse, with Copy, Replace (pastes over the selection and restores your clipboard) and Ask follow-up (puts it in the chat box). Password fields are never read.
+- Both shortcuts can be turned off in Settings › General › Shortcuts; turning ⌥Space off gives the key back to other apps.
+
 ## 2.2.1
 
 - Gemini: when Google retires a model and names its successor (for example `gemini-2.5-flash-lite` → `gemini-3.5-flash-lite`), Kestrel uses the successor automatically. Defaults now use `gemini-3.5-flash-lite`.

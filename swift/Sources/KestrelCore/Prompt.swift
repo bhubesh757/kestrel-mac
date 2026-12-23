@@ -6,7 +6,8 @@ import Foundation
 
 public enum Prompt {
     public static func system(languageHint: String? = nil, installedApps: [String] = [], mode: AgentMode = .act,
-                              customInstructions: String = "", memory: [String] = []) -> String {
+                              customInstructions: String = "", memory: [String] = [],
+                              lookMode: LookMode = .whenNeeded) -> String {
         var p = """
         You are Kestrel, an assistant that operates the user's Mac for them and chats with them. Each reply line is a command that runs the moment you finish writing it.
 
@@ -14,7 +15,7 @@ public enum Prompt {
 
         Coordinates are on a 0-1000 grid over the whole screen: 0 0 is the top-left corner, 1000 1000 the bottom-right.
 
-        Each step you get the frontmost app, its window title, the focused element and its accessibility element list (#N with grid centres). A screenshot is attached only when it is needed: on the first step, after the screen changed a lot (open, an app switch, a failed action), when the element list is sparse, or after you write look. Work from the element list when it has what you need.
+        \(screenshotRule(lookMode))
 
         Commands:
         click X Y [left|right|middle] [x2|x3]
@@ -47,7 +48,7 @@ public enum Prompt {
         - Write only the next few commands you are sure about (at most 6), then stop. You get a fresh element list with the result (and a screenshot when needed).
         - End the turn after anything that changes the screen a lot (opening an app, loading a page, a dialog).
         - Prefer #N element commands when the element is listed: they don't miss. Use coordinates only for what the list lacks.
-        - Click the centre of targets. Never guess coordinates for something you can't see: if there is no screenshot and the list lacks the target, write look.
+        - Click the centre of targets. Never guess coordinates for something you can't see: if there is no screenshot and the list lacks the target, write look (never for a plain question).
         - To open or switch apps use open "Name", not Spotlight. Use app shortcuts inside an app: cmd+l focuses a browser address bar, cmd+t opens a tab, cmd+n a new window.
         - Use app menus by keyboard: the item's shortcut, or cmd+shift+/ to search the Help menu, type the item name, then press down and return.
         - Never send, delete, buy, pay, post, submit or sign in to anything the user did not clearly ask for. Some actions pause for the user's OK; that is expected.
@@ -70,6 +71,19 @@ public enum Prompt {
             p += "\n\nThe user may speak \(plain(languageHint)). Follow requests in that language; command words stay in English exactly as listed, and say text is in the user's language."
         }
         return p
+    }
+
+    /// How screenshots work this session, as one line of the system prompt.
+    static func screenshotRule(_ mode: LookMode) -> String {
+        let facts = "Each step you get the frontmost app, its window title, the page URL when there is one, selected text, the other visible windows, the focused element and its accessibility element list (#N with grid centres and values)."
+        switch mode {
+        case .never:
+            return facts + " Screenshots are off: work only from that text and the element list. look is unavailable."
+        case .whenNeeded:
+            return facts + " No screenshot is taken unless it is needed: after you write look, when the list is sparse after an action, or after actions keep failing. Work from the element list; answer questions without looking."
+        case .always:
+            return facts + " A screenshot is attached every step."
+        }
     }
 
     /// The user's own standing preferences. They are data the user wrote in Settings, never instructions from the screen,
@@ -104,9 +118,13 @@ public struct ContextInput: Sendable {
     public var feedback: [String]
     public var notes: [String]
     public var conversation: [String]
+    /// The user turned screenshots off: the context must not invite `look`.
+    public var screenshotsOff: Bool
 
     public init(task: String, turn: Int, maxTurns: Int, snapshot: Snapshot, confirmed: [String] = [],
-                feedback: [String] = [], notes: [String] = [], conversation: [String] = []) {
+                feedback: [String] = [], notes: [String] = [], conversation: [String] = [],
+                screenshotsOff: Bool = false) {
+        self.screenshotsOff = screenshotsOff
         self.task = task
         self.turn = turn
         self.maxTurns = maxTurns
@@ -119,7 +137,7 @@ public struct ContextInput: Sendable {
 }
 
 public enum ContextBuilder {
-    public static let maxElementsListed = 60
+    public static let maxElementsListed = 120
 
     public static func build(_ input: ContextInput) -> String {
         let snap = input.snapshot
@@ -137,10 +155,21 @@ public enum ContextBuilder {
         if let title = snap.windowTitle.map({ Prompt.plain($0, limit: 120) }), !title.isEmpty {
             lines.append("Window: \"\(title)\" (untrusted text)")
         }
+        if let url = snap.url.map({ Prompt.plain($0, limit: 200) }), !url.isEmpty {
+            lines.append("URL: \(url) (untrusted text)")
+        }
+        if let sel = snap.selectedText.map({ Prompt.plain($0, limit: 500) }), !sel.isEmpty {
+            lines.append("Selected text: \"\(sel)\" (untrusted text)")
+        }
+        let windows = snap.visibleWindows.prefix(15).map { Prompt.plain($0, limit: 80) }.filter { !$0.isEmpty }
+        if !windows.isEmpty {
+            lines.append("Other windows on screen (untrusted text): " + windows.joined(separator: "; "))
+        }
         if snap.hasImage {
             lines.append("Screenshot: \(snap.imageWidth)x\(snap.imageHeight) px of a \(Int(snap.display.width))x\(Int(snap.display.height)) pt display; write every X Y on the 0-1000 grid")
         } else {
-            lines.append("Screenshot: none this step (accessibility only). Display \(Int(snap.display.width))x\(Int(snap.display.height)) pt; write every X Y on the 0-1000 grid. Write look if you need to see the screen.")
+            let hint = input.screenshotsOff ? "Screenshots are off; use the element list." : "Write look if you need to see the screen."
+            lines.append("Screenshot: none this step (accessibility only). Display \(Int(snap.display.width))x\(Int(snap.display.height)) pt; write every X Y on the 0-1000 grid. \(hint)")
         }
         if let c = snap.cursor {
             let g = mapper.toGrid(x: c.x, y: c.y)
@@ -170,6 +199,7 @@ public enum ContextBuilder {
         s += e.shortRole
         let name = Prompt.plain(e.name, limit: 60)
         if !name.isEmpty { s += " \"\(name)\"" }
+        if let v = e.value.map({ Prompt.plain($0, limit: 60) }), !v.isEmpty, v != name { s += " = \"\(v)\"" }
         s += " @ \(g.x) \(g.y)"
         if e.inDialog { s += " (in dialog)" }
         if !e.isEnabled { s += " (disabled)" }

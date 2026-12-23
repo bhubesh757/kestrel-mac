@@ -840,6 +840,7 @@ struct MainView: View {
         }
         .navigationTitle(state.chats.first(where: { $0.id == state.currentChatID })?.displayTitle ?? "Kestrel")
         .navigationSubtitle(state.status)
+        .routineEditorSheet(state)
     }
 }
 
@@ -856,6 +857,7 @@ struct ChatSidebar: View {
 
     var body: some View {
         List(selection: selection) {
+            if query.isEmpty { RoutinesSection() }
             ForEach(groups, id: \.title) { group in
                 Section(group.title) {
                     ForEach(group.chats) { chat in row(chat).tag(chat.id as UUID?) }
@@ -1140,7 +1142,7 @@ struct PermissionRows: View {
                     Image(systemName: permissions.granted[kind] == true ? "checkmark.circle.fill" : "circle")
                         .foregroundStyle(permissions.granted[kind] == true ? Color.green : Color.secondary)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(kind.rawValue + (kind.required ? "" : " (for voice)")).bold()
+                        Text(kind.rawValue + (kind.required ? "" : (kind == .screen ? " (optional)" : " (for voice)"))).bold()
                         Text(kind.why).font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
@@ -1322,6 +1324,8 @@ struct SettingsView: View {
                 .tabItem { Label("General", systemImage: "gearshape") }
             aiModelsTab
                 .tabItem { Label("AI Models", systemImage: "cpu") }
+            UsageView(usage: UsageStore.shared)
+                .tabItem { Label("Usage", systemImage: "chart.bar.xaxis") }
             voiceTab
                 .tabItem { Label("Voice", systemImage: "waveform") }
             agentTab
@@ -1373,6 +1377,21 @@ struct SettingsView: View {
                 ShortcutRow(keys: "⇧⌘P", what: "Pause or resume")
                 ShortcutRow(keys: "⌘N", what: "New chat")
             }
+            Section {
+                Toggle("Show the floating bar at all times", isOn: $state.showFloatingBar)
+                Toggle(isOn: $state.commandBarEnabled) {
+                    ShortcutRow(keys: "⌥Space", what: "Command bar: type or speak a task")
+                }
+                Toggle(isOn: $state.textActionsEnabled) {
+                    ShortcutRow(keys: "⌃⌥T", what: "Text actions on selected text")
+                }
+            } header: {
+                Text("Shortcuts")
+            } footer: {
+                Text("The floating bar sits above the Dock and hides while a task runs. Text actions summarize, explain, translate or fix the text you selected in any app; password fields are never read.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
         .formStyle(.grouped)
     }
@@ -1385,6 +1404,9 @@ struct SettingsView: View {
 
     private var aiModelsTab: some View {
         Form {
+            Section("Usage") {
+                UsageCompactCard(usage: UsageStore.shared)
+            }
             Section("AI model") {
                 ProviderEditor()
             }
@@ -1426,6 +1448,11 @@ struct SettingsView: View {
             Section("Running tasks") {
                 Stepper("Step limit per task: \(state.maxSteps)", value: $state.maxSteps, in: 5...100, step: 5)
                 Toggle("Pause when I use the mouse or keyboard", isOn: $state.pauseOnTakeover)
+                Picker("Screenshots", selection: $state.screenshotPolicy) {
+                    ForEach(LookMode.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                Text("Kestrel reads windows through Accessibility. Only when needed: it captures the screen (and macOS shows the recording indicator) only when it asks to look, a page has too few readable elements, or actions keep failing. Questions never capture.")
+                    .font(.caption).foregroundStyle(.secondary)
                 Text("Off: Kestrel keeps working while you use your Mac. It moves the real pointer, so if you click at the same moment, a click may land in the wrong place. Pause or stop anytime from the floating panel, the menu bar, or Esc Esc.")
                     .font(.caption).foregroundStyle(.secondary)
                 Text("Kestrel always asks before sending, deleting, paying, quitting apps or opening System Settings. It never types into password fields.")
@@ -1565,6 +1592,7 @@ struct MenuBarPopover: View {
             }
             quickField
             controls
+            MenuBarRoutines()
             Divider()
             VStack(spacing: 2) {
                 Button {

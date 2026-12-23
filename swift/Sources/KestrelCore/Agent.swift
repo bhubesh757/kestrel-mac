@@ -5,10 +5,11 @@ import Foundation
 // parse -> safety gate -> (user OK) -> executor while the model keeps writing.
 // After the stream, let the screen settle and start the next turn.
 //
-// Accessibility first, "look only when needed" (like ChatGPT's Skydive, which reads the screen
-// with permission and only looks again when it must): every step reads the frontmost app, window
-// title, focused element and element list, but the screen is captured only when that isn't
-// enough. So most steps capture nothing and macOS shows no recording indicator while thinking.
+// Accessibility first, "look only when needed": every step reads the frontmost app, window title,
+// URL, selected text, visible windows, focused element and element list, but the screen is captured
+// only when the model writes `look`, when the list is sparse right after an action, or after actions
+// keep failing. Step 1 never captures, and questions never do, so macOS shows no screen-recording
+// indicator right after the user sends a task.
 
 /// The Mac side: screenshots, accessibility facts and input. Implemented by the app.
 public protocol Desktop: AnyObject, Sendable {
@@ -29,15 +30,31 @@ extension Desktop {
 
 /// When the agent attaches a screenshot to a step.
 public enum LookMode: String, Sendable, CaseIterable, Equatable {
-    /// Every step (the old behaviour).
-    case always
-    /// Accessibility first: only on step 1, after big screen changes, on sparse element lists, or on `look`.
+    /// Never capture the screen: accessibility only, `look` is refused.
+    case never
+    /// Accessibility first: only on `look`, a sparse element list right after an action, or repeated failures.
     case whenNeeded
+    /// Every step.
+    case always
+
+    /// Label for the Settings picker.
+    public var title: String {
+        switch self {
+        case .never: return "Never (accessibility only)"
+        case .whenNeeded: return "Only when needed"
+        case .always: return "Every step"
+        }
+    }
 }
 
 /// Why a step carries a screenshot.
 public enum LookReason: String, Sendable, Equatable {
-    case firstStep, opened, appSwitched, actionFailed, asked, paused, sparseElements
+    /// The model wrote `look`.
+    case asked
+    /// Actions failed twice in a row.
+    case actionFailed
+    /// The element list was sparse right after an action.
+    case sparseElements
 }
 
 /// Model errors that must not be retried.
@@ -238,6 +255,8 @@ public final class Agent: @unchecked Sendable {
         var commands = 0
         /// Set when the next step needs a screenshot.
         var look: LookReason?
+        /// Actions that failed this step.
+        var failures = 0
     }
 
     private enum LineResult {
@@ -251,31 +270,35 @@ public final class Agent: @unchecked Sendable {
         resume()
         let system = Prompt.system(languageHint: config.languageHint, installedApps: config.installedApps,
                                    mode: config.mode, customInstructions: config.customInstructions,
-                                   memory: config.memory)
+                                   memory: config.memory, lookMode: config.lookMode)
         var history: [ChatTurn] = []
         var confirmed: [String] = []
         var notes: [String] = []
         var feedback: [String] = []
         var emptyTurns = 0
-        var lookReason: LookReason? = .firstStep
-        var lastApp: String?
+        // Step 1 never captures: the first look is accessibility only.
+        var lookReason: LookReason?
+        var actedLastStep = false
+        var failuresInARow = 0
 
         for turn in 1...config.maxTurns {
-            if await waitWhilePaused() { lookReason = lookReason ?? .paused }
+            _ = await waitWhilePaused()
             if stopRequested { return .stopped("Stopped.") }
             // All screen reading happens here, before "Thinking": the model call never captures the screen.
             let snap: Snapshot
             do {
-                snap = try await readScreen(turn: turn, reason: lookReason, lastApp: lastApp)
+                let read = try await readScreen(turn: turn, reason: lookReason, actedLastStep: actedLastStep)
+                snap = read.snapshot
+                if let note = read.feedback { feedback.append(note) }
             } catch {
                 return .failed("I couldn't read the screen: \(error.localizedDescription)")
             }
-            lastApp = snap.bundleID ?? snap.appName
             lookReason = nil
             await observer?.agent(.step(turn, screenshot: snap.jpeg))
             let context = ContextBuilder.build(ContextInput(
                 task: task, turn: turn, maxTurns: config.maxTurns, snapshot: snap,
-                confirmed: confirmed, feedback: feedback, notes: notes, conversation: conversation))
+                confirmed: confirmed, feedback: feedback, notes: notes, conversation: conversation,
+                screenshotsOff: config.lookMode == .never))
 
             var turns = Array(history.suffix(config.historyTurns * 2))
             if turns.first?.role == .model { turns.removeFirst() }
@@ -340,6 +363,17 @@ public final class Agent: @unchecked Sendable {
             notes = state.notes
             feedback = state.feedback
             lookReason = state.look
+            actedLastStep = state.actions > 0
+            if state.failures > 0 {
+                failuresInARow += state.failures
+            } else if state.actions > 0 {
+                failuresInARow = 0
+            }
+            if failuresInARow >= 2 {
+                // Two failed actions: the element list isn't enough, so take one look and start counting again.
+                lookReason = lookReason ?? .actionFailed
+                failuresInARow = 0
+            }
             history.append(ChatTurn(role: .user, text: context))
             history.append(ChatTurn(role: .model, text: reply.isEmpty ? "(no reply)" : reply))
 
@@ -359,28 +393,43 @@ public final class Agent: @unchecked Sendable {
     }
 
     /// Reads the screen for one step: accessibility facts always, a screenshot only when needed.
-    private func readScreen(turn: Int, reason: LookReason?, lastApp: String?) async throws -> Snapshot {
+    /// A failed capture (say, no Screen Recording permission) falls back to the accessibility read with feedback.
+    private func readScreen(turn: Int, reason: LookReason?, actedLastStep: Bool) async throws
+        -> (snapshot: Snapshot, feedback: String?) {
         let step = "step \(turn) of \(config.maxTurns)"
-        if config.lookMode == .always || reason != nil {
-            await observer?.agent(.status("Looking at the screen · \(step)"))
-            return try await desktop.snapshot(includeImage: true)
+        switch config.lookMode {
+        case .never:
+            await observer?.agent(.status("Reading the window · \(step)"))
+            return (try await desktop.snapshot(includeImage: false), nil)
+        case .always:
+            return try await capture(step: step, fallback: nil)
+        case .whenNeeded:
+            if reason != nil { return try await capture(step: step, fallback: nil) }
+            await observer?.agent(.status("Reading the window · \(step)"))
+            let text = try await desktop.snapshot(includeImage: false)
+            // A sparse list (web content, canvas apps) only matters when the task is acting on the screen.
+            guard actedLastStep, text.elements.count < config.sparseElementThreshold else { return (text, nil) }
+            return try await capture(step: step, fallback: text)
         }
-        await observer?.agent(.status("Reading the window · \(step)"))
-        let text = try await desktop.snapshot(includeImage: false)
-        let app = text.bundleID ?? text.appName
-        let switched = lastApp != nil && app != lastApp
-        let sparse = text.elements.count < config.sparseElementThreshold
-        guard switched || sparse else { return text }
+    }
+
+    private func capture(step: String, fallback: Snapshot?) async throws -> (snapshot: Snapshot, feedback: String?) {
         await observer?.agent(.status("Looking at the screen · \(step)"))
-        return try await desktop.snapshot(includeImage: true)
+        do {
+            return (try await desktop.snapshot(includeImage: true), nil)
+        } catch {
+            if stopRequested { throw error }
+            let text: Snapshot
+            if let fallback { text = fallback } else { text = try await desktop.snapshot(includeImage: false) }
+            return (text, "No screenshot (\(error.localizedDescription)); use the element list.")
+        }
     }
 
     private func handle(_ line: String, _ snap: Snapshot, _ state: inout TurnState) async -> LineResult {
         if stopRequested { return .finish(.stopped("Stopped.")) }
         if await waitWhilePaused() {
             if stopRequested { return .finish(.stopped("Stopped.")) }
-            state.feedback.append("The user paused you and may have changed the screen. Look at the new screenshot before acting.")
-            state.look = .paused
+            state.feedback.append("The user paused you and may have changed the screen. Read the new element list before acting.")
             return .endTurn
         }
         let command: Command
@@ -413,6 +462,10 @@ public final class Agent: @unchecked Sendable {
             await observer?.agent(.remember(fact))
             return .next
         case .look:
+            if config.lookMode == .never {
+                state.feedback.append("Screenshots are off; use the element list.")
+                return .next
+            }
             state.look = .asked
             return .endTurn
         case .point, .box, .arrow, .clear:
@@ -458,14 +511,14 @@ public final class Agent: @unchecked Sendable {
             try await desktop.perform(command, in: snap)
         } catch {
             state.feedback.append("\(command.line) failed: \(error.localizedDescription)")
-            state.look = .actionFailed
+            state.failures += 1
             return .endTurn
         }
         state.actions += 1
         state.confirmed.append(command.line)
         await observer?.agent(.action(ActionText.describe(command, ctx)))
         if case .open = command {
-            state.look = .opened
+            // The next step reads the newly opened app through accessibility (no screenshot).
             return .endTurn
         }
         return .next
