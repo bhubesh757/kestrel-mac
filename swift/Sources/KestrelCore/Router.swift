@@ -80,7 +80,7 @@ public struct TaskRoute: Equatable, Sendable {
         switch kind {
         // Text only, but strong and fast for questions; Kestrel still reads the screen's element list.
         case .chat: return TaskRoute(provider: .groq, model: "openai/gpt-oss-120b")
-        case .simpleAction: return TaskRoute(provider: .gemini, model: "gemini-2.5-flash-lite")
+        case .simpleAction: return TaskRoute(provider: .gemini, model: "gemini-3.5-flash-lite")
         case .complex: return TaskRoute(provider: nil, model: "")
         }
     }

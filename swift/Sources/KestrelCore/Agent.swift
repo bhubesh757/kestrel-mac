@@ -42,6 +42,23 @@ public enum LookReason: String, Sendable, Equatable {
 
 /// Model errors that must not be retried.
 public enum ModelErrors {
+    /// Only dropped connections and server-side (5xx) errors are worth one retry.
+    /// A rejected key, a retired model or a bad request fails the same way again.
+    public static func isRetryable(_ error: Error) -> Bool {
+        if error is FallbackError { return false }
+        if let e = error as? ProviderError {
+            switch e {
+            case .http(_, let code, _): return code >= 500 || code == 408
+            default: return false
+            }
+        }
+        if let e = error as? GeminiError {
+            if case .http(let code, _) = e { return code >= 500 || code == 408 }
+            return false
+        }
+        return true
+    }
+
     static let quotaWords = ["http 429", "quota", "rate limit", "rate-limit", "ratelimit", "resource_exhausted",
                              "too many requests"]
 
@@ -305,7 +322,7 @@ public final class Agent: @unchecked Sendable {
                     // Provider fallback, if any, already ran inside the planner.
                     if let quota = ModelErrors.quotaMessage(error) { return .failed(quota) }
                     // Retry once, but only if nothing ran yet: a retry must not repeat actions.
-                    if attempt < 2 && state.actions == 0 && state.commands == 0 {
+                    if attempt < 2 && state.actions == 0 && state.commands == 0 && ModelErrors.isRetryable(error) {
                         reply = ""
                         // Start the retry clean so feedback from the dropped reply isn't repeated.
                         state = TurnState(confirmed: confirmed, notes: notes)

@@ -77,17 +77,45 @@ final class FallbackTests: XCTestCase {
         XCTAssertEqual(b.calls, 2)
     }
 
-    func testNonLimitErrorOnPrimaryIsNotSwitched() async {
-        let a = FakePlanner(error: ProviderError.http("OpenAI", 401, "Invalid API key"))
+    func testRejectedKeyOnPrimarySwitchesToNext() async throws {
+        let a = FakePlanner(error: ProviderError.http("OpenRouter", 401, "User not found."))
         let b = FakePlanner(["ok"])
         let p = FallbackPlanner(entries: [FallbackEntry(label: "A", planner: a), FallbackEntry(label: "B", planner: b)])
+        XCTAssertEqual(try await collect(p), "ok")
+        XCTAssertEqual(b.calls, 1)
+        XCTAssertEqual(FallbackPlanner.shortReason(ProviderError.http("OpenRouter", 401, "User not found.")), "key rejected")
+    }
+
+    func testRetiredModelOnPrimarySwitchesToNext() async throws {
+        let a = FakePlanner(error: GeminiError.http(404, "This model models/gemini-2.5-flash-lite is no longer available to new users."))
+        let b = FakePlanner(["ok"])
+        let p = FallbackPlanner(entries: [FallbackEntry(label: "A", planner: a), FallbackEntry(label: "B", planner: b)])
+        XCTAssertEqual(try await collect(p), "ok")
+    }
+
+    func testSingleEntryPassesItsOwnError() async {
+        let a = FakePlanner(error: ProviderError.http("OpenAI", 401, "Invalid API key"))
+        let p = FallbackPlanner(entries: [FallbackEntry(label: "A", planner: a)])
         do {
             _ = try await collect(p)
             XCTFail("expected the error to pass through")
         } catch {
             XCTAssertEqual(error as? ProviderError, .http("OpenAI", 401, "Invalid API key"))
         }
-        XCTAssertEqual(b.calls, 0)
+    }
+
+    func testAgentDoesNotRetryClientErrors() {
+        XCTAssertFalse(ModelErrors.isRetryable(ProviderError.http("OpenRouter", 401, "User not found.")))
+        XCTAssertFalse(ModelErrors.isRetryable(GeminiError.http(404, "no longer available")))
+        XCTAssertFalse(ModelErrors.isRetryable(FallbackError.exhausted(tried: ["a"], last: "x")))
+        XCTAssertTrue(ModelErrors.isRetryable(ProviderError.http("Groq", 503, "overloaded")))
+        XCTAssertTrue(ModelErrors.isRetryable(URLError(.networkConnectionLost)))
+    }
+
+    func testGeminiReplacementModelIsRead() {
+        let msg = "This model models/gemini-2.5-flash-lite is no longer available to new users. Please update your code to use models/gemini-3.5-flash-lite for the latest features."
+        XCTAssertEqual(GeminiAPI.replacementModel(from: msg), "gemini-3.5-flash-lite")
+        XCTAssertNil(GeminiAPI.replacementModel(from: "Requested entity was not found."))
     }
 
     func testUnavailableBackupIsSkipped() async throws {

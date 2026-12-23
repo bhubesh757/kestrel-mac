@@ -223,8 +223,10 @@ final class AppState: ObservableObject {
         var out: [TaskKind: TaskRoute] = [:]
         for kind in TaskKind.allCases {
             if let raw = d.string(forKey: "route.\(kind.rawValue).provider") {
-                out[kind] = TaskRoute(provider: LLMProvider(rawValue: raw),
-                                      model: d.string(forKey: "route.\(kind.rawValue).model") ?? "")
+                var model = d.string(forKey: "route.\(kind.rawValue).model") ?? ""
+                // Google retired gemini-2.5-flash-lite for new users; 3.5 Flash-Lite replaces it.
+                if model == "gemini-2.5-flash-lite" { model = "gemini-3.5-flash-lite" }
+                out[kind] = TaskRoute(provider: LLMProvider(rawValue: raw), model: model)
             } else {
                 out[kind] = TaskRoute.defaultRoute(for: kind)
             }

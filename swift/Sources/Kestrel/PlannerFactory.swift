@@ -24,7 +24,7 @@ enum PlannerFactory {
     }
 
     /// Gemini's lighter model has its own free quota, so it is worth a try when the main one runs out.
-    static let geminiBackupModel = "gemini-2.5-flash-lite"
+    static let geminiBackupModel = "gemini-3.5-flash-lite"
 
     /// The auto-switch chain: `primary` first, then each provider in `order` that has a saved key
     /// (an entry with the same provider and model as one already in the chain is skipped).

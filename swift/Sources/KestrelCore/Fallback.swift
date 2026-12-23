@@ -80,12 +80,12 @@ public final class FallbackPlanner: PlannerModel, @unchecked Sendable {
                             return
                         }
                         let limit = Self.isLimitError(error)
-                        let skippable = limit || (index > 0 && Self.isUnavailableError(error))
-                        guard skippable else {
+                        // Any model that can't serve (limit, retired model, rejected key) hands over to the next one.
+                        guard count > 1, limit || Self.isUnavailableError(error) else {
                             continuation.finish(throwing: error)
                             return
                         }
-                        let reason = limit ? "limit reached" : "unavailable"
+                        let reason = limit ? "limit reached" : Self.shortReason(error)
                         tried.append("\(entry.label): \(reason)")
                         if offset + 1 < count {
                             let next = (index + 1) % count
@@ -95,7 +95,11 @@ public final class FallbackPlanner: PlannerModel, @unchecked Sendable {
                     }
                 }
                 let last = lastError.map { $0.localizedDescription } ?? "unknown error"
-                continuation.finish(throwing: FallbackError.exhausted(tried: tried, last: last))
+                if tried.count <= 1, let lastError {
+                    continuation.finish(throwing: lastError)
+                } else {
+                    continuation.finish(throwing: FallbackError.exhausted(tried: tried, last: last))
+                }
             }
             continuation.onTermination = { _ in task.cancel() }
         }
@@ -141,8 +145,18 @@ public final class FallbackPlanner: PlannerModel, @unchecked Sendable {
         return phrases.contains { text.contains($0) }
     }
 
-    /// True when a backup planner can't serve at all (bad key, unknown model, bad URL, server down).
-    /// Only used for entries after the first, so a problem with the user's chosen model still shows.
+    /// A few words on why a planner couldn't serve, for the switch note.
+    static func shortReason(_ error: Error) -> String {
+        let (code, message) = details(error)
+        let text = message.lowercased()
+        if code == 401 || code == 403 || text.contains("api key") || text.contains("user not found") { return "key rejected" }
+        if code == 404 || text.contains("no longer available") || text.contains("not found") { return "model unavailable" }
+        if error is URLError { return "can't connect" }
+        return code.map { "error \($0)" } ?? "unavailable"
+    }
+
+    /// True when a planner can't serve at all (bad key, retired or unknown model, bad URL, server down).
+    /// The chain then moves on; the switch note says why, so the user can fix the key or model.
     public static func isUnavailableError(_ error: Error) -> Bool {
         if let e = error as? ProviderError, e == .badBaseURL || e == .accountIDMissing { return true }
         if let e = error as? GeminiError, e == .badModelName { return true }
@@ -150,7 +164,8 @@ public final class FallbackPlanner: PlannerModel, @unchecked Sendable {
         let (code, message) = details(error)
         if let code, [400, 401, 403, 404].contains(code) { return true }
         let text = message.lowercased()
-        return ["model not found", "does not exist", "not supported", "does not support", "must be a string", "image"]
+        return ["model not found", "does not exist", "not supported", "does not support", "must be a string", "image",
+                "no longer available", "user not found", "invalid api key", "unauthorized"]
             .contains { text.contains($0) }
     }
 }

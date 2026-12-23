@@ -100,6 +100,14 @@ public enum GeminiAPI {
     }
 
     /// The message of an error body like `{"error": {"code": 400, "message": "..."}}`.
+    /// The model Google names in a "no longer available ... use models/<id>" error, if any.
+    public static func replacementModel(from message: String) -> String? {
+        guard let r = message.range(of: #"use models/[A-Za-z0-9._-]+"#, options: .regularExpression) else { return nil }
+        var id = String(message[r].dropFirst("use models/".count))
+        while id.hasSuffix(".") { id.removeLast() }
+        return isValidModel(id) ? id : nil
+    }
+
     public static func errorMessage(from data: Data) -> String? {
         guard let any = try? JSONSerialization.jsonObject(with: data) else { return nil }
         if let obj = any as? [String: Any], let err = obj["error"] as? [String: Any] {

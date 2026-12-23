@@ -42,7 +42,7 @@ public enum LLMProvider: String, CaseIterable, Sendable {
     /// Models known to accept images, best first. Services rename models often; the model field takes any id.
     public var suggestedModels: [String] {
         switch self {
-        case .gemini: return [GeminiAPI.defaultModel, "gemini-2.5-flash", "gemini-2.5-flash-lite"]
+        case .gemini: return [GeminiAPI.defaultModel, "gemini-3.5-flash-lite", "gemini-2.5-flash"]
         case .anthropic: return ["claude-sonnet-5-6", "claude-haiku-5-5", "claude-opus-5-6"]
         case .openai: return ["gpt-5.1", "gpt-4.1-mini"]
         case .groq: return ["meta-llama/llama-4-scout-17b-16e-instruct", "meta-llama/llama-4-maverick-17b-128e-instruct",
