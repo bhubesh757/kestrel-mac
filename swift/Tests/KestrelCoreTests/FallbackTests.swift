@@ -81,7 +81,8 @@ final class FallbackTests: XCTestCase {
         let a = FakePlanner(error: ProviderError.http("OpenRouter", 401, "User not found."))
         let b = FakePlanner(["ok"])
         let p = FallbackPlanner(entries: [FallbackEntry(label: "A", planner: a), FallbackEntry(label: "B", planner: b)])
-        XCTAssertEqual(try await collect(p), "ok")
+        let text = try await collect(p)
+        XCTAssertEqual(text, "ok")
         XCTAssertEqual(b.calls, 1)
         XCTAssertEqual(FallbackPlanner.shortReason(ProviderError.http("OpenRouter", 401, "User not found.")), "key rejected")
     }
@@ -90,7 +91,8 @@ final class FallbackTests: XCTestCase {
         let a = FakePlanner(error: GeminiError.http(404, "This model models/gemini-2.5-flash-lite is no longer available to new users."))
         let b = FakePlanner(["ok"])
         let p = FallbackPlanner(entries: [FallbackEntry(label: "A", planner: a), FallbackEntry(label: "B", planner: b)])
-        XCTAssertEqual(try await collect(p), "ok")
+        let text = try await collect(p)
+        XCTAssertEqual(text, "ok")
     }
 
     func testSingleEntryPassesItsOwnError() async {
