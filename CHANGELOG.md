@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.3.1
+
+- Voice conversations: after you speak a command (mic button, floating bar or ⌃⌥Space), Kestrel keeps listening for the next one. No click and no wake word needed. When a task finishes it speaks the result, plays a soft tick and waits. Say “close”, “goodbye”, “that's all” or “stop listening” to end it. Commands like “close Chrome” still run as tasks.
+- Saying “close” also switches persistent hands-free off.
+- New setting Voice › Conversation › “Keep listening after a spoken command” (on by default). A conversation is never saved, so Kestrel never starts listening by itself after a relaunch.
+
 ## 2.3.0
 
 - Usage & limits: a new Settings › Usage tab shows, per provider, requests, estimated tokens in and out, limit hits, errors and median latency for today or the last 7 days, with a bar chart of requests per provider per day. A short summary sits at the top of Settings › AI Models. Records stay on your Mac for 30 days (usage.json); "Reset usage" clears them.

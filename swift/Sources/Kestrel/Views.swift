@@ -262,7 +262,7 @@ struct HandsFreeBar: View {
             WaveformBars(level: listener.level, active: listener.isHearing, bars: 7,
                          color: listener.isHearing ? .green : .secondary, maxHeight: 14)
             Text(listener.isHearing ? (listener.transcript.isEmpty ? "Listening…" : listener.transcript)
-                                    : (listener.isEnabled ? "Hands-free on: just start talking" : "Hands-free paused"))
+                                    : (listener.isEnabled ? "Listening for your next command · say “close” to stop" : "Mic paused while Kestrel talks"))
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .lineLimit(2)
@@ -1428,6 +1428,11 @@ struct SettingsView: View {
             Section("Spoken replies") {
                 Toggle("Speak replies aloud", isOn: $state.speakReplies)
                 VoiceEditor()
+            }
+            Section("Conversation") {
+                Toggle("Keep listening after a spoken command", isOn: $state.keepListening)
+                Text("After you talk to Kestrel, the mic stays on for your next command. Say “close”, “goodbye” or “that's all” to stop listening.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             Section("Hands-free") {
                 Toggle("Hands-free voice (mic turns on and off by itself)", isOn: Binding(

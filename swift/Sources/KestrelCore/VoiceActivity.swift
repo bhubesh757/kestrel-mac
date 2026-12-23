@@ -124,6 +124,33 @@ public enum VoiceCommandWords {
         return stopPhrases.contains(t)
     }
 
+    private static let closePhrases: Set<String> = [
+        "close", "close it", "close voice", "close listening", "close the mic", "close mic",
+        "goodbye", "good bye", "bye", "bye bye", "thats all", "that s all", "that is all",
+        "thank you thats all", "thank you that s all", "thanks thats all", "thanks that s all",
+        "stop listening", "im done", "i m done", "i am done", "we re done", "were done",
+        "exit", "dismiss", "go to sleep", "end conversation", "end", "close conversation",
+    ]
+
+    /// Drops "hey kestrel"/"kestrel" in front and "kestrel" at the end.
+    static func withoutName(_ transcript: String) -> String {
+        var t = normalize(transcript)
+        for prefix in ["hey kestrel ", "ok kestrel ", "okay kestrel ", "kestrel "] where t.hasPrefix(prefix) {
+            t = String(t.dropFirst(prefix.count))
+            break
+        }
+        if t.hasSuffix(" kestrel") { t = String(t.dropLast(" kestrel".count)) }
+        return t
+    }
+
+    /// True when the whole utterance ends the voice conversation ("close", "goodbye",
+    /// "that's all", "Kestrel, close"). "close Chrome" is a task, not this.
+    public static func isClose(_ transcript: String) -> Bool {
+        let t = normalize(transcript)
+        if t == "close kestrel" || t == "bye kestrel" || t == "goodbye kestrel" { return true }
+        return closePhrases.contains(withoutName(transcript))
+    }
+
     /// If the utterance starts with the wake word (optionally after "hey"/"ok"), returns what
     /// follows it (possibly empty). Otherwise nil.
     public static func stripWakeWord(_ s: String, wakeWord: String) -> String? {

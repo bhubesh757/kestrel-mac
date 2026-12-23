@@ -603,6 +603,7 @@ final class AppState: ObservableObject {
                 messages.append(ChatMessage(kind: .assistant, text: summary))
             }
             conversation.append("Kestrel: \(summary.isEmpty ? "done" : summary)")
+            if voiceConversation, !summary.isEmpty { speakAloud(summary) }
             status = "Done"
         case .asked(let question):
             messages.append(ChatMessage(kind: .assistant, text: question))
@@ -733,8 +734,11 @@ final class AppState: ObservableObject {
         resumeHandsFreeIfIdle()
         if text.isEmpty {
             messages.append(ChatMessage(kind: .notice, text: "I didn't catch anything."))
+        } else if VoiceCommandWords.isClose(text) {
+            endVoiceConversation()
         } else {
             send(text)
+            startVoiceConversationIfWanted()
         }
     }
 
@@ -749,8 +753,15 @@ final class AppState: ObservableObject {
     // MARK: Hands-free
 
     @Published private(set) var handsFree: Bool = UserDefaults.standard.bool(forKey: "handsFree") {
-        didSet { UserDefaults.standard.set(handsFree, forKey: "handsFree") }
+        // A conversation started by the mic is not saved: Kestrel never wakes up listening by itself.
+        didSet { if !voiceConversation { UserDefaults.standard.set(handsFree, forKey: "handsFree") } }
     }
+    /// After a spoken command, keep the mic on for the next one until "close" (Settings > Voice).
+    @Published var keepListening: Bool = UserDefaults.standard.object(forKey: "keepListening") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(keepListening, forKey: "keepListening") }
+    }
+    /// True while a mic-started conversation is running (hands-free on, wake word not needed).
+    @Published private(set) var voiceConversation = false
     @Published var wakeWordRequired: Bool = UserDefaults.standard.bool(forKey: "wakeWordRequired") {
         didSet { UserDefaults.standard.set(wakeWordRequired, forKey: "wakeWordRequired") }
     }
@@ -788,10 +799,44 @@ final class AppState: ObservableObject {
         } else {
             listener.disable()
             handsFree = false
+            voiceConversation = false
             queuedUtterances = []
             if !isRunning { status = "Ready" }
             NSSound(named: "Bottle")?.play()
         }
+    }
+
+    /// Turns the mic on after a spoken command so the next one needs no click.
+    private func startVoiceConversationIfWanted() {
+        guard keepListening, !handsFree else { return }
+        if let err = listener.enable(localeID: speechLocale) {
+            messages.append(ChatMessage(kind: .error, text: "I can't keep listening: \(err)"))
+            return
+        }
+        voiceConversation = true
+        handsFree = true
+    }
+
+    private func outcomeIsQuestion(_ outcome: AgentOutcome) -> Bool {
+        if case .asked = outcome { return true }
+        return false
+    }
+
+    /// "close", "goodbye", "that's all": stop listening. A running task carries on.
+    func endVoiceConversation() {
+        speaker.stop()
+        queuedUtterances = []
+        if handsFree {
+            let wasConversation = voiceConversation
+            listener.disable()
+            handsFree = false
+            voiceConversation = false
+            // Persistent hands-free was switched off by voice: remember that.
+            if !wasConversation { UserDefaults.standard.set(false, forKey: "handsFree") }
+        }
+        NSSound(named: "Bottle")?.play()
+        messages.append(ChatMessage(kind: .notice, text: "Voice closed. Click the mic or press ⌃Space to talk again."))
+        if !isRunning { status = "Ready" }
     }
 
     private func resumeHandsFreeIfIdle() {
@@ -814,7 +859,8 @@ final class AppState: ObservableObject {
     private func handleUtterance(_ raw: String) {
         var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
-        if wakeWordRequired {
+        if VoiceCommandWords.isClose(text) { endVoiceConversation(); return }
+        if wakeWordRequired && !voiceConversation {
             guard let rest = VoiceCommandWords.stripWakeWord(text, wakeWord: wakeWord) else {
                 // Stopping never needs the wake word.
                 if isRunning, VoiceCommandWords.isStop(text) { stop() }
@@ -839,6 +885,13 @@ final class AppState: ObservableObject {
     /// After a task: drop queued speech if it was stopped, otherwise send it as the next task.
     private func handsFreeDidFinish(_ outcome: AgentOutcome) {
         if case .stopped = outcome { queuedUtterances = [] }
+        if handsFree {
+            resumeHandsFreeIfIdle()
+            if queuedUtterances.isEmpty, !(outcomeIsQuestion(outcome)) {
+                status = "Listening for your next command. Say “close” to stop."
+                NSSound(named: "Tink")?.play()
+            }
+        }
         guard !queuedUtterances.isEmpty else { return }
         let next = queuedUtterances.joined(separator: ". ")
         queuedUtterances = []
