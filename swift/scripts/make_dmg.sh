@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 DMG="build/Kestrel.dmg"
 
 echo "==> building the app"
-./scripts/build_app.sh release
+bash ./scripts/build_app.sh release
 
 echo "==> creating $DMG"
 rm -f "$DMG"
