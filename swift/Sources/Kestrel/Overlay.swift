@@ -126,7 +126,8 @@ final class OverlayView: NSView {
     var cursor: CGPoint?
     var marks: [OverlayMark] = []
 
-    private let accent = NSColor(calibratedRed: 0.20, green: 0.55, blue: 1.0, alpha: 1)
+    // Kestrel pink, matching the app theme (KTheme.pink).
+    private let accent = NSColor(calibratedRed: 0.96, green: 0.27, blue: 0.52, alpha: 1)
     private let guideColor = NSColor(calibratedRed: 1.0, green: 0.62, blue: 0.10, alpha: 1)
 
     override var isFlipped: Bool { true }

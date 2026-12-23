@@ -46,7 +46,7 @@ public struct SafetyGate: Sendable {
             return .deny("Guide mode: I can only point, draw and talk, not operate the Mac. Show the user where instead, with point, box or arrow.")
         }
         switch command {
-        case .say, .ask, .note, .done, .wait, .move, .scroll, .point, .box, .arrow, .clear, .remember:
+        case .say, .ask, .note, .done, .wait, .move, .scroll, .point, .box, .arrow, .clear, .remember, .look:
             return .allow
         case .type(let text):
             return checkTyping(text, into: ctx.focused, ctx)

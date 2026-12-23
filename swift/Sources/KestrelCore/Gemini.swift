@@ -54,7 +54,7 @@ public enum GeminiAPI {
         var contents: [[String: Any]] = []
         for t in turns {
             var parts: [[String: Any]] = [["text": t.text]]
-            if let jpeg = t.jpeg {
+            if let jpeg = t.jpeg, !jpeg.isEmpty {
                 let inline: [String: String] = ["mimeType": "image/jpeg", "data": jpeg.base64EncodedString()]
                 parts.append(["inlineData": inline])
             }

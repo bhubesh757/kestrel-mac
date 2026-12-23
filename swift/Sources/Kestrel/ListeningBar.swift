@@ -85,56 +85,62 @@ final class ListeningBarController {
     }
 }
 
+/// A Dynamic Island–style black capsule: mic, live waveform and the transcript, growing when words arrive.
 struct ListeningBarView: View {
     @ObservedObject var speech: SpeechInput
     @ObservedObject var listener: HandsFreeListener
-    @State private var pulse = false
 
     private var pushToTalk: Bool { speech.isListening }
 
+    private var heard: String {
+        (pushToTalk ? speech.transcript : listener.transcript).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// True while speech is being captured (not just waiting for it).
+    private var capturing: Bool { pushToTalk || listener.isHearing }
+
     private var label: String {
-        let heard = (pushToTalk ? speech.transcript : listener.transcript)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
         if !heard.isEmpty { return "\u{201C}\(heard)\u{201D}" }
-        if pushToTalk || listener.isHearing { return "Listening\u{2026}" }
+        if capturing { return "Listening\u{2026}" }
         return "Hands-free \u{00B7} say a task"
     }
 
     /// Red while capturing speech, green while hands-free waits for it.
-    private var dotColor: Color { pushToTalk || listener.isHearing ? .red : .green }
+    private var dotColor: Color { capturing ? .red : .green }
+
+    private var expanded: Bool { !heard.isEmpty }
 
     var body: some View {
         HStack(spacing: 10) {
             ZStack {
-                Circle()
-                    .fill(dotColor.opacity(0.25))
-                    .frame(width: 26, height: 26)
-                    .scaleEffect(pulse ? 1.15 : 0.85)
+                if capturing { PulseRing(color: dotColor) }
+                Circle().fill(dotColor.opacity(0.22))
                 Image(systemName: "mic.fill")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: 11, weight: .bold))
                     .foregroundStyle(dotColor)
             }
-            .animation(.easeInOut(duration: 0.8).repeatForever(autoreverses: true), value: pulse)
-
-            if !pushToTalk {
-                LevelMeter(level: listener.level, active: listener.isHearing)
-            }
+            .frame(width: 22, height: 22)
 
             Text(label)
                 .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(.primary)
+                .foregroundStyle(Color.white.opacity(expanded ? 1 : 0.85))
                 .lineLimit(1)
                 .truncationMode(.head)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentTransition(.opacity)
+
+            WaveformBars(level: pushToTalk ? 0.05 : listener.level, active: capturing, bars: 6,
+                         color: capturing ? Color(red: 1, green: 0.42, blue: 0.42) : Color.green, maxHeight: 16)
         }
-        .padding(.horizontal, 14)
-        .frame(height: 38)
-        .background(.ultraThinMaterial, in: Capsule())
-        .background(Capsule().fill(Color.black.opacity(0.35)))
-        .overlay(Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 0.5))
+        .padding(.horizontal, 12)
+        .frame(width: expanded ? ListeningBarController.width - 20 : 270, height: 36)
+        .background(Capsule().fill(Color.black))
+        .overlay(Capsule().strokeBorder(Color.white.opacity(0.10), lineWidth: 0.5))
+        .shadow(color: .black.opacity(0.35), radius: 6, y: 2)
+        .animation(.spring(response: 0.42, dampingFraction: 0.72), value: expanded)
+        .animation(.easeOut(duration: 0.2), value: capturing)
         .environment(\.colorScheme, .dark)
-        .frame(maxWidth: ListeningBarController.width - 20)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .padding(.top, 4)
-        .onAppear { pulse = true }
     }
 }

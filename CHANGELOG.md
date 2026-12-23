@@ -10,6 +10,12 @@
 - The floating panel can expand to show the steps live, with Pause/Resume and Stop. Task menu: Pause ⇧⌘P, Stop ⌘.
 - Kestrel no longer stops when you use the mouse or keyboard: it keeps working. To have it pause instead, turn on Settings › Agent › "Pause when I use the mouse or keyboard". After Resume, Kestrel looks at the screen again before acting.
 - Listening bar: a small pill at the top of the screen shows when Kestrel is listening, with a level meter and the live transcript (Settings › Voice to turn off).
+- Looks only when needed: each step reads the window through Accessibility (app, window title, focused field, element list) and takes a screenshot only on the first step, after opening an app, an app switch or a failed action, when the element list is sparse, or when the model asks with the new `look` command. Most steps capture nothing, so the screen-recording indicator no longer flickers on while Kestrel thinks.
+- A quota or rate-limit error (HTTP 429) is no longer retried; Kestrel says the provider's limit was reached instead of "trying once more".
+- Auto-switch: when a model's free limit runs out (429, quota, credits), Kestrel moves to the next provider with a saved key and keeps going, with a note in the chat. Order and on/off under Settings › Auto-switch models, with "Add key" links for every provider. Gemini tries `gemini-2.5-flash-lite` (its own free quota) first.
+- Model by task: questions go to a fast model (Groq `openai/gpt-oss-120b`), single actions to `gemini-2.5-flash-lite`, multi-step tasks to the main model. Settings › Model by task.
+- Groq: `openai/gpt-oss-120b` and `openai/gpt-oss-20b` added. Text-only models get no screenshots and work from the element list.
+- New Mac look: orange-to-pink theme with glass cards. Chat bubbles with a Kestrel avatar and copy-on-hover, a welcome screen with clickable suggestion cards, a typing indicator while Kestrel works, and run cards with a step timeline and hover-zoom screenshots. Floating composer with a pulsing mic. Toolbar with a Guide/Act switch and a model menu. Sidebar search. Settings in tabs (General, AI Models, Voice, Agent, Privacy). The menu bar icon opens a popover with a quick task field and Talk, Hands-free, Pause and Stop. The listening bar is a Dynamic Island–style black capsule with a live waveform, and the floating panel is a glass card with a progress shimmer and clearer Pause and Stop buttons.
 
 ## 2.1.0
 

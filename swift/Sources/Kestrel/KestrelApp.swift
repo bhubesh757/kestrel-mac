@@ -12,7 +12,8 @@ struct KestrelApp: App {
                 .environmentObject(state)
                 .frame(minWidth: 640, minHeight: 480)
         }
-        .defaultSize(width: 900, height: 660)
+        .defaultSize(width: 960, height: 700)
+        .windowToolbarStyle(.unified(showsTitle: true))
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("New Chat") { state.newChat() }
@@ -34,10 +35,11 @@ struct KestrelApp: App {
         }
 
         MenuBarExtra {
-            MenuContent().environmentObject(state)
+            MenuBarPopover(speech: state.speech).environmentObject(state)
         } label: {
-            Image(systemName: state.isRunning ? "stop.circle.fill" : "bird")
+            Image(systemName: state.isRunning ? (state.isPaused ? "pause.circle.fill" : "bird.fill") : "bird")
         }
+        .menuBarExtraStyle(.window)
     }
 }
 

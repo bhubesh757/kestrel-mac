@@ -208,7 +208,7 @@ final class FakeModel: PlannerModel, @unchecked Sendable {
 final class FakeDesktop: Desktop, @unchecked Sendable {
     var performed: [Command] = []
     var target: ElementInfo?
-    func snapshot() async throws -> Snapshot {
+    func snapshot(includeImage: Bool) async throws -> Snapshot {
         Snapshot(id: 1, jpeg: Data(), imageWidth: 100, imageHeight: 100, display: ScreenRect(x: 0, y: 0, width: 100, height: 100),
                  appName: "Mail", elements: [ElementInfo(id: 7, role: "AXButton", name: "Send", centerX: 1, centerY: 1)])
     }

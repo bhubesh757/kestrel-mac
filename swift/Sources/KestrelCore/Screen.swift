@@ -82,7 +82,8 @@ public struct ElementInfo: Equatable, Sendable {
     }
 }
 
-/// One look at the Mac: a screenshot plus what the accessibility API says about the frontmost app.
+/// One look at the Mac: what the accessibility API says about the frontmost app, plus a screenshot
+/// when the step needed one. `jpeg` is empty on text-only steps (no screen capture happened).
 public struct Snapshot: Sendable {
     public var id: Int
     public var jpeg: Data
@@ -95,10 +96,12 @@ public struct Snapshot: Sendable {
     public var elements: [ElementInfo]
     public var elementsTruncated: Bool
     public var cursor: (x: Double, y: Double)?
+    /// Title of the frontmost window, when accessibility reports one.
+    public var windowTitle: String?
 
     public init(id: Int, jpeg: Data, imageWidth: Int, imageHeight: Int, display: ScreenRect, appName: String,
                 bundleID: String? = nil, focused: ElementInfo? = nil, elements: [ElementInfo] = [],
-                elementsTruncated: Bool = false, cursor: (x: Double, y: Double)? = nil) {
+                elementsTruncated: Bool = false, cursor: (x: Double, y: Double)? = nil, windowTitle: String? = nil) {
         self.id = id
         self.jpeg = jpeg
         self.imageWidth = imageWidth
@@ -110,7 +113,11 @@ public struct Snapshot: Sendable {
         self.elements = elements
         self.elementsTruncated = elementsTruncated
         self.cursor = cursor
+        self.windowTitle = windowTitle
     }
+
+    /// True when this snapshot carries a screenshot (false on accessibility-only steps).
+    public var hasImage: Bool { !jpeg.isEmpty }
 
     public var mapper: GridMapper { GridMapper(display: display) }
 

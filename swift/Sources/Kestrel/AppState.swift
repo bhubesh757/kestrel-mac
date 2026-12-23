@@ -52,6 +52,37 @@ final class AppState: ObservableObject {
     }
     /// True when the selected provider has what it needs to be called.
     var keyReady: Bool { hasKey || !provider.needsKey }
+    /// When a model's free limit runs out, move on to the next provider with a saved key.
+    @Published var autoSwitch: Bool = UserDefaults.standard.object(forKey: "autoSwitch") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(autoSwitch, forKey: "autoSwitch") }
+    }
+    /// The order auto-switch tries the other providers in.
+    @Published var fallbackOrder: [LLMProvider] =
+        LLMProvider.fallbackOrder(fromRaw: UserDefaults.standard.stringArray(forKey: "fallbackOrder")) {
+        didSet { UserDefaults.standard.set(fallbackOrder.map(\.rawValue), forKey: "fallbackOrder") }
+    }
+    /// Let auto-switch fall back to the local OpenAI-compatible server (Ollama, LM Studio). Off by default.
+    @Published var useLocalFallback: Bool = UserDefaults.standard.bool(forKey: "useLocalFallback") {
+        didSet { UserDefaults.standard.set(useLocalFallback, forKey: "useLocalFallback") }
+    }
+    /// The provider and model answering the current (or last) task, e.g. "Groq · llama-4-scout". "" before the first task.
+    @Published private(set) var activeProviderLabel = ""
+    /// Pick a faster model for questions and single actions, the main model for multi-step tasks.
+    @Published var routeByTask: Bool = UserDefaults.standard.object(forKey: "routeByTask") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(routeByTask, forKey: "routeByTask") }
+    }
+    /// The preferred model for each kind of task; used only when its provider has a saved key.
+    @Published var taskRoutes: [TaskKind: TaskRoute] = AppState.loadRoutes() {
+        didSet {
+            for kind in TaskKind.allCases {
+                let r = taskRoutes[kind] ?? TaskRoute.defaultRoute(for: kind)
+                UserDefaults.standard.set(r.provider?.rawValue ?? "", forKey: "route.\(kind.rawValue).provider")
+                UserDefaults.standard.set(r.model, forKey: "route.\(kind.rawValue).model")
+            }
+        }
+    }
+    /// Bumped when a key is saved or removed, so views listing every provider's key refresh.
+    @Published private(set) var keysVersion = 0
     /// "" picks the best installed voice.
     @Published var voiceIdentifier: String { didSet { defaults.set(voiceIdentifier, forKey: "voiceIdentifier") } }
     @Published var speechRate: Float { didSet { defaults.set(speechRate, forKey: "speechRate") } }
@@ -121,14 +152,14 @@ final class AppState: ObservableObject {
         restoreChats()
     }
 
-    private static func storedModel(_ provider: LLMProvider, _ defaults: UserDefaults) -> String {
+    static func storedModel(_ provider: LLMProvider, _ defaults: UserDefaults) -> String {
         if let saved = defaults.string(forKey: "model.\(provider.rawValue)") { return saved }
         // Before 2.1 the only model setting was Gemini's, under "model".
         if provider == .gemini, let old = defaults.string(forKey: "model") { return old }
         return provider.defaultModel
     }
 
-    private static func storedBaseURL(_ provider: LLMProvider, _ defaults: UserDefaults) -> String {
+    static func storedBaseURL(_ provider: LLMProvider, _ defaults: UserDefaults) -> String {
         if let saved = defaults.string(forKey: "baseURL.\(provider.rawValue)") { return saved }
         // Before 2.2 the only base URL setting was the OpenAI-compatible one, under "baseURL".
         if provider == .openaiCompatible, let old = defaults.string(forKey: "baseURL") { return old }
@@ -175,15 +206,85 @@ final class AppState: ObservableObject {
     func saveKey(_ key: String) -> Bool {
         let ok = Keychain.save(key, for: provider)
         hasKey = Keychain.read(for: provider) != nil
+        keysVersion += 1
         return ok
     }
 
     func removeKey() {
         Keychain.delete(for: provider)
         hasKey = false
+        keysVersion += 1
     }
 
     // MARK: Running
+
+    nonisolated private static func loadRoutes() -> [TaskKind: TaskRoute] {
+        let d = UserDefaults.standard
+        var out: [TaskKind: TaskRoute] = [:]
+        for kind in TaskKind.allCases {
+            if let raw = d.string(forKey: "route.\(kind.rawValue).provider") {
+                out[kind] = TaskRoute(provider: LLMProvider(rawValue: raw),
+                                      model: d.string(forKey: "route.\(kind.rawValue).model") ?? "")
+            } else {
+                out[kind] = TaskRoute.defaultRoute(for: kind)
+            }
+        }
+        return out
+    }
+
+    /// The provider, model and key preferred for this kind of task, or nil to use the main model.
+    private func routedModel(for kind: TaskKind) -> (provider: LLMProvider, model: String, key: String)? {
+        guard routeByTask else { return nil }
+        var candidates = [taskRoutes[kind] ?? TaskRoute.defaultRoute(for: kind)]
+        // Without a Groq key, questions go to Gemini's light model.
+        if kind == .chat { candidates.append(TaskRoute(provider: .gemini, model: PlannerFactory.geminiBackupModel)) }
+        for route in candidates {
+            guard let p = route.provider else { return nil }
+            let k = Keychain.read(for: p) ?? ""
+            let ready = p == .openaiCompatible ? useLocalFallback : !k.isEmpty
+            guard ready else { continue }
+            let m = route.model.trimmingCharacters(in: .whitespaces)
+            return (p, m.isEmpty ? Self.storedModel(p, defaults) : m, k)
+        }
+        return nil
+    }
+
+    /// The chosen model, wrapped in an auto-switch chain when that is on and another provider is ready.
+    private func makePlanner(key: String, task: String) -> any PlannerModel {
+        let d = defaults
+        let mainLabel = PlannerFactory.label(provider: provider, model: model)
+        // Task routing: a lighter model for questions and single actions; the main model stays next in line.
+        var first = (provider: provider, model: model, key: key, baseURL: baseURL)
+        let kind = TaskRouter.classify(task)
+        if let r = routedModel(for: kind) {
+            first = (r.provider, r.model, r.key, r.provider == provider ? baseURL : Self.storedBaseURL(r.provider, d))
+        }
+        let firstLabel = PlannerFactory.label(provider: first.provider, model: first.model)
+        activeProviderLabel = firstLabel
+        if firstLabel != mainLabel {
+            messages.append(ChatMessage(kind: .notice, text: "Using \(firstLabel) for \(kind.purpose)."))
+        }
+        guard autoSwitch else {
+            return PlannerFactory.make(provider: first.provider, model: first.model, key: first.key, baseURL: first.baseURL)
+        }
+        let entries = PlannerFactory.makeChain(
+            primary: first.provider, primaryModel: first.model, primaryKey: first.key, primaryBaseURL: first.baseURL,
+            order: [provider] + fallbackOrder, includeLocal: useLocalFallback || provider == .openaiCompatible,
+            key: { Keychain.read(for: $0) },
+            model: { Self.storedModel($0, d) },
+            baseURL: { Self.storedBaseURL($0, d) })
+        guard entries.count > 1 else {
+            return PlannerFactory.make(provider: first.provider, model: first.model, key: first.key, baseURL: first.baseURL)
+        }
+        return FallbackPlanner(entries: entries) { [weak self] from, to, reason in
+            Task { @MainActor in
+                guard let self else { return }
+                self.activeProviderLabel = to
+                self.messages.append(ChatMessage(kind: .notice, text: "\(from): \(reason) — switched to \(to)."))
+                self.status = "Switched to \(to)"
+            }
+        }
+    }
 
     func sendDraft() {
         let text = draft
@@ -217,7 +318,7 @@ final class AppState: ObservableObject {
                                  languageHint: languageName(speechLocale),
                                  installedApps: AppCatalog.names(), mode: mode,
                                  customInstructions: customInstructions, memory: memory)
-        let planner = PlannerFactory.make(provider: provider, model: model, key: key, baseURL: baseURL)
+        let planner = makePlanner(key: key, task: text)
         let agent = Agent(model: planner, desktop: desktop,
                           confirmer: AlertConfirmer(state: self), observer: UIObserver(state: self), config: config)
         self.agent = agent

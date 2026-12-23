@@ -365,11 +365,16 @@ final class ScriptedDesktop: Desktop, @unchecked Sendable {
     var failSnapshot = false
     var failPerform = false
     var onPerform: (() -> Void)?
-    let elements = [ElementInfo(id: 7, role: "AXButton", name: "Send", centerX: 1, centerY: 1)]
+    /// One element by default: a sparse list, so every step gets a screenshot unless a test adds more.
+    var elements = [ElementInfo(id: 7, role: "AXButton", name: "Send", centerX: 1, centerY: 1)]
+    /// The includeImage flag of every snapshot call, in order.
+    var imageRequests: [Bool] = []
 
-    func snapshot() async throws -> Snapshot {
+    func snapshot(includeImage: Bool) async throws -> Snapshot {
+        imageRequests.append(includeImage)
         if failSnapshot { throw FakeError.noScreen }
-        return Snapshot(id: 1, jpeg: Data([9]), imageWidth: 100, imageHeight: 100,
+        return Snapshot(id: 1, jpeg: includeImage ? Data([9]) : Data(), imageWidth: includeImage ? 100 : 0,
+                        imageHeight: includeImage ? 100 : 0,
                         display: ScreenRect(x: 0, y: 0, width: 100, height: 100), appName: appName,
                         focused: focused, elements: elements)
     }

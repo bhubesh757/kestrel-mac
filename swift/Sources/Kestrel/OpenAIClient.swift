@@ -16,7 +16,8 @@ struct OpenAIClient: PlannerModel {
             req.timeoutInterval = provider == .openaiCompatible ? 300 : 90
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             if !apiKey.isEmpty { req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization") }
-            req.httpBody = try OpenAIChatAPI.requestBody(model: model, system: system, turns: turns)
+            req.httpBody = try OpenAIChatAPI.requestBody(model: model, system: system, turns: turns,
+                                                      images: LLMProvider.acceptsImages(model: model))
             return req
         }, parse: { try OpenAIChatAPI.texts(fromSSELine: $0) })
     }

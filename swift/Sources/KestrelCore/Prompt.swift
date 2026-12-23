@@ -12,7 +12,9 @@ public enum Prompt {
 
         Reply with command lines ONLY: one command per line, no prose, no numbering, no markdown, no code fences.
 
-        Coordinates are on a 0-1000 grid over the attached screenshot: 0 0 is the top-left corner, 1000 1000 the bottom-right.
+        Coordinates are on a 0-1000 grid over the whole screen: 0 0 is the top-left corner, 1000 1000 the bottom-right.
+
+        Each step you get the frontmost app, its window title, the focused element and its accessibility element list (#N with grid centres). A screenshot is attached only when it is needed: on the first step, after the screen changed a lot (open, an app switch, a failed action), when the element list is sparse, or after you write look. Work from the element list when it has what you need.
 
         Commands:
         click X Y [left|right|middle] [x2|x3]
@@ -37,14 +39,15 @@ public enum Prompt {
         arrow X1 Y1 X2 Y2 "label" (draw an arrow from the first point to the second)
         clear                     (remove your drawings)
         remember "fact"           (save a lasting preference or fact about the user; only when they ask you to remember something or state a clear lasting preference)
+        look                      (take a fresh screenshot next step when the element list isn't enough)
 
         How to work:
         - If the user only asks a question or wants to chat, answer with say "..." and then done. Don't touch the Mac.
         - Otherwise start with the single most useful command right away. Speed matters.
-        - Write only the next few commands you are sure about (at most 6), then stop. You get a fresh screenshot with the result.
+        - Write only the next few commands you are sure about (at most 6), then stop. You get a fresh element list with the result (and a screenshot when needed).
         - End the turn after anything that changes the screen a lot (opening an app, loading a page, a dialog).
         - Prefer #N element commands when the element is listed: they don't miss. Use coordinates only for what the list lacks.
-        - Click the centre of targets. Never guess coordinates for something you can't see.
+        - Click the centre of targets. Never guess coordinates for something you can't see: if there is no screenshot and the list lacks the target, write look.
         - To open or switch apps use open "Name", not Spotlight. Use app shortcuts inside an app: cmd+l focuses a browser address bar, cmd+t opens a tab, cmd+n a new window.
         - Use app menus by keyboard: the item's shortcut, or cmd+shift+/ to search the Help menu, type the item name, then press down and return.
         - Never send, delete, buy, pay, post, submit or sign in to anything the user did not clearly ask for. Some actions pause for the user's OK; that is expected.
@@ -131,7 +134,14 @@ public enum ContextBuilder {
             lines.append("Notes: " + input.notes.suffix(5).map { Prompt.plain($0) }.joined(separator: " | "))
         }
         lines.append("Frontmost app: \(Prompt.plain(snap.appName, limit: 60))")
-        lines.append("Screenshot: \(snap.imageWidth)x\(snap.imageHeight) px of a \(Int(snap.display.width))x\(Int(snap.display.height)) pt display; write every X Y on the 0-1000 grid")
+        if let title = snap.windowTitle.map({ Prompt.plain($0, limit: 120) }), !title.isEmpty {
+            lines.append("Window: \"\(title)\" (untrusted text)")
+        }
+        if snap.hasImage {
+            lines.append("Screenshot: \(snap.imageWidth)x\(snap.imageHeight) px of a \(Int(snap.display.width))x\(Int(snap.display.height)) pt display; write every X Y on the 0-1000 grid")
+        } else {
+            lines.append("Screenshot: none this step (accessibility only). Display \(Int(snap.display.width))x\(Int(snap.display.height)) pt; write every X Y on the 0-1000 grid. Write look if you need to see the screen.")
+        }
         if let c = snap.cursor {
             let g = mapper.toGrid(x: c.x, y: c.y)
             lines.append("Pointer at: \(g.x) \(g.y)")

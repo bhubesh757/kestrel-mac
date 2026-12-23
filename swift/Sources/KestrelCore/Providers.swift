@@ -45,7 +45,8 @@ public enum LLMProvider: String, CaseIterable, Sendable {
         case .gemini: return [GeminiAPI.defaultModel, "gemini-2.5-flash", "gemini-2.5-flash-lite"]
         case .anthropic: return ["claude-sonnet-5-6", "claude-haiku-5-5", "claude-opus-5-6"]
         case .openai: return ["gpt-5.1", "gpt-4.1-mini"]
-        case .groq: return ["meta-llama/llama-4-scout-17b-16e-instruct", "meta-llama/llama-4-maverick-17b-128e-instruct"]
+        case .groq: return ["meta-llama/llama-4-scout-17b-16e-instruct", "meta-llama/llama-4-maverick-17b-128e-instruct",
+                            "openai/gpt-oss-120b", "openai/gpt-oss-20b"]
         case .openrouter: return ["qwen/qwen2.5-vl-72b-instruct:free", "meta-llama/llama-4-maverick:free", "google/gemma-3-27b-it:free"]
         case .githubModels: return ["openai/gpt-4.1-mini", "openai/gpt-4.1", "openai/gpt-4o"]
         case .sambanova: return ["Llama-4-Maverick-17B-128E-Instruct"]
@@ -96,6 +97,32 @@ public enum LLMProvider: String, CaseIterable, Sendable {
         case .cohere: return "https://dashboard.cohere.com/api-keys"
         case .openaiCompatible: return nil
         }
+    }
+
+    /// The order auto-switch tries providers in, after the one chosen in Settings: free tiers first, paid last.
+    public static let defaultFallbackOrder: [LLMProvider] = [
+        .gemini, .groq, .openrouter, .githubModels, .sambanova, .mistral, .nvidia,
+        .huggingface, .cohere, .cloudflare, .openai, .anthropic, .openaiCompatible,
+    ]
+
+    /// A saved order read back: unknown names dropped, duplicates removed, missing providers appended.
+    public static func fallbackOrder(fromRaw raw: [String]?) -> [LLMProvider] {
+        var out: [LLMProvider] = []
+        for r in raw ?? [] {
+            if let p = LLMProvider(rawValue: r), !out.contains(p) { out.append(p) }
+        }
+        for p in defaultFallbackOrder where !out.contains(p) { out.append(p) }
+        return out
+    }
+
+    /// Fragments of model ids known to take text only; screenshots are left out of their requests.
+    public static let textOnlyModelMarkers = ["gpt-oss", "deepseek-r1", "qwen3-32b", "llama-3.3-70b", "kimi-k2",
+                                              "llama-3.1-8b", "compound"]
+
+    /// False for models known to reject image input. Unknown models are assumed to accept images.
+    public static func acceptsImages(model: String) -> Bool {
+        let id = model.lowercased()
+        return !textOnlyModelMarkers.contains { id.contains($0) }
     }
 
     /// Local servers usually need none; a key is still sent if one is saved.
@@ -169,7 +196,7 @@ public enum AnthropicAPI {
         var messages: [[String: Any]] = []
         for t in turns {
             var content: [[String: Any]] = []
-            if let jpeg = t.jpeg {
+            if let jpeg = t.jpeg, !jpeg.isEmpty {
                 let source: [String: String] = ["type": "base64", "media_type": "image/jpeg", "data": jpeg.base64EncodedString()]
                 content.append(["type": "image", "source": source] as [String: Any])
             }
@@ -209,20 +236,20 @@ public enum AnthropicAPI {
 
 /// OpenAI Chat Completions payloads, also spoken by Ollama, LM Studio and OpenRouter.
 public enum OpenAIChatAPI {
-    public static func requestBody(model: String, system: String, turns: [ChatTurn]) throws -> Data {
+    /// With `images` false (text-only models) screenshots are dropped and every message is a plain string.
+    public static func requestBody(model: String, system: String, turns: [ChatTurn], images: Bool = true) throws -> Data {
         var messages: [[String: Any]] = [["role": "system", "content": system]]
         for t in turns {
             let role = t.role == .model ? "assistant" : "user"
-            // Some local servers only take a plain string for earlier assistant replies.
-            if t.role == .model && t.jpeg == nil {
+            // A message without an image is a plain string: text-only models (Groq's gpt-oss, Llama 3.3)
+            // reject the content-array form with "messages[n].content must be a string".
+            guard images, t.role == .user, let jpeg = t.jpeg, !jpeg.isEmpty else {
                 messages.append(["role": role, "content": t.text] as [String: Any])
                 continue
             }
-            var content: [[String: Any]] = [["type": "text", "text": t.text]]
-            if let jpeg = t.jpeg {
-                let image: [String: String] = ["url": "data:image/jpeg;base64,\(jpeg.base64EncodedString())"]
-                content.append(["type": "image_url", "image_url": image] as [String: Any])
-            }
+            let image: [String: String] = ["url": "data:image/jpeg;base64,\(jpeg.base64EncodedString())"]
+            let content: [[String: Any]] = [["type": "text", "text": t.text],
+                                            ["type": "image_url", "image_url": image] as [String: Any]]
             messages.append(["role": role, "content": content] as [String: Any])
         }
         let body: [String: Any] = ["model": model, "stream": true, "messages": messages]

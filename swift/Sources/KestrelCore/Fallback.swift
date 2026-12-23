@@ -1,0 +1,156 @@
+import Foundation
+
+/// One planner in a fallback chain, with the name shown to the user.
+public struct FallbackEntry: Sendable {
+    public let label: String
+    public let planner: any PlannerModel
+
+    public init(label: String, planner: any PlannerModel) {
+        self.label = label
+        self.planner = planner
+    }
+}
+
+public enum FallbackError: Error, LocalizedError, Equatable {
+    /// Every planner failed. `tried` holds "label: reason" for each, `last` the final error's text.
+    case exhausted(tried: [String], last: String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .exhausted(let tried, let last):
+            return "Every model hit a limit or failed. Tried: \(tried.joined(separator: "; ")). Last error: \(last)"
+        }
+    }
+}
+
+/// A planner that moves to the next model when one runs out of free quota.
+///
+/// A switch happens only before any text of the reply arrived; once text was streamed the error is
+/// passed on, so a reply never mixes two models. The switch is sticky: later calls start from the
+/// planner that last worked. After the last entry it wraps around to the ones before the current
+/// entry, since per-minute limits reset; when all of them failed it throws `FallbackError.exhausted`.
+public final class FallbackPlanner: PlannerModel, @unchecked Sendable {
+    public let entries: [FallbackEntry]
+    /// Called with (from label, to label, reason) on each switch, from a background task.
+    private let onSwitch: (@Sendable (String, String, String) -> Void)?
+    private let lock = NSLock()
+    private var current = 0
+
+    public init(entries: [FallbackEntry], onSwitch: (@Sendable (String, String, String) -> Void)? = nil) {
+        precondition(!entries.isEmpty, "FallbackPlanner needs at least one planner")
+        self.entries = entries
+        self.onSwitch = onSwitch
+    }
+
+    /// The index of the planner the next call starts from.
+    public var currentIndex: Int {
+        lock.lock(); defer { lock.unlock() }
+        return current
+    }
+
+    /// The label of the planner the next call starts from.
+    public var currentLabel: String { entries[currentIndex].label }
+
+    private func setCurrent(_ i: Int) {
+        lock.lock(); current = i; lock.unlock()
+    }
+
+    public func stream(system: String, turns: [ChatTurn]) -> AsyncThrowingStream<String, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                let start = self.currentIndex
+                let count = self.entries.count
+                var tried: [String] = []
+                var lastError: Error?
+                for offset in 0..<count {
+                    let index = (start + offset) % count
+                    let entry = self.entries[index]
+                    var yielded = false
+                    do {
+                        for try await text in entry.planner.stream(system: system, turns: turns) {
+                            yielded = true
+                            continuation.yield(text)
+                        }
+                        continuation.finish()
+                        return
+                    } catch {
+                        lastError = error
+                        if yielded || Task.isCancelled || error is CancellationError {
+                            continuation.finish(throwing: error)
+                            return
+                        }
+                        let limit = Self.isLimitError(error)
+                        let skippable = limit || (index > 0 && Self.isUnavailableError(error))
+                        guard skippable else {
+                            continuation.finish(throwing: error)
+                            return
+                        }
+                        let reason = limit ? "limit reached" : "unavailable"
+                        tried.append("\(entry.label): \(reason)")
+                        if offset + 1 < count {
+                            let next = (index + 1) % count
+                            self.setCurrent(next)
+                            self.onSwitch?(entry.label, self.entries[next].label, reason)
+                        }
+                    }
+                }
+                let last = lastError.map { $0.localizedDescription } ?? "unknown error"
+                continuation.finish(throwing: FallbackError.exhausted(tried: tried, last: last))
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    // MARK: Classifying errors
+
+    /// HTTP status and message, when the error carries them.
+    static func details(_ error: Error) -> (code: Int?, message: String) {
+        if let e = error as? ProviderError {
+            switch e {
+            case .http(_, let code, let msg): return (code, msg)
+            case .api(_, let msg): return (nil, msg)
+            default: return (nil, e.localizedDescription)
+            }
+        }
+        if let e = error as? GeminiError {
+            switch e {
+            case .http(let code, let msg): return (code, msg)
+            case .api(let msg): return (nil, msg)
+            default: return (nil, e.localizedDescription)
+            }
+        }
+        let text = error.localizedDescription
+        // "... answered HTTP 429: ..." from any other wrapper.
+        if let r = text.range(of: #"HTTP (\d{3})"#, options: .regularExpression) {
+            let code = Int(text[r].dropFirst(5))
+            return (code, text)
+        }
+        return (nil, text)
+    }
+
+    /// True when the service refused because a quota, rate limit or credit balance ran out.
+    public static func isLimitError(_ error: Error) -> Bool {
+        let (code, message) = details(error)
+        let text = (message + " " + error.localizedDescription).lowercased()
+        if code == 429 { return true }
+        if code == 402 || code == 403 {
+            if ["quota", "credit", "limit", "billing"].contains(where: { text.contains($0) }) { return true }
+        }
+        let phrases = ["quota", "rate limit", "rate-limit", "ratelimit", "resource_exhausted",
+                       "exceeded", "too many requests", "http 429", "insufficient credits", "out of credits"]
+        return phrases.contains { text.contains($0) }
+    }
+
+    /// True when a backup planner can't serve at all (bad key, unknown model, bad URL, server down).
+    /// Only used for entries after the first, so a problem with the user's chosen model still shows.
+    public static func isUnavailableError(_ error: Error) -> Bool {
+        if let e = error as? ProviderError, e == .badBaseURL || e == .accountIDMissing { return true }
+        if let e = error as? GeminiError, e == .badModelName { return true }
+        if error is URLError { return true }
+        let (code, message) = details(error)
+        if let code, [400, 401, 403, 404].contains(code) { return true }
+        let text = message.lowercased()
+        return ["model not found", "does not exist", "not supported", "does not support", "must be a string", "image"]
+            .contains { text.contains($0) }
+    }
+}

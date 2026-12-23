@@ -50,41 +50,57 @@ final class MacDesktop: Desktop, @unchecked Sendable {
 
     // MARK: Snapshot
 
-    func snapshot() async throws -> Snapshot {
-        guard CGPreflightScreenCaptureAccess() else { throw DesktopError.noScreenRecording }
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-        let mainID = CGMainDisplayID()
-        guard let display = content.displays.first(where: { $0.displayID == mainID }) ?? content.displays.first else {
+    /// With `includeImage` false nothing touches ScreenCaptureKit: only Accessibility is read, so macOS
+    /// shows no screen-recording indicator for that step.
+    func snapshot(includeImage: Bool) async throws -> Snapshot {
+        var bounds = CGDisplayBounds(CGMainDisplayID())
+        var jpeg = Data()
+        var imageWidth = 0
+        var imageHeight = 0
+        if includeImage {
+            guard CGPreflightScreenCaptureAccess() else { throw DesktopError.noScreenRecording }
+            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+            let mainID = CGMainDisplayID()
+            guard let display = content.displays.first(where: { $0.displayID == mainID }) ?? content.displays.first else {
+                throw DesktopError.noDisplay
+            }
+            // Leave Kestrel's own windows (chat, stop panel) out of what the model sees.
+            let own = content.applications.filter { $0.processID == ProcessInfo.processInfo.processIdentifier }
+            let filter = SCContentFilter(display: display, excludingApplications: own, exceptingWindows: [])
+            bounds = CGDisplayBounds(display.displayID)
+            let scale = min(1.0, Double(maxImageSide) / Double(max(bounds.width, bounds.height)))
+            let config = SCStreamConfiguration()
+            config.width = max(1, Int((bounds.width * scale).rounded()))
+            config.height = max(1, Int((bounds.height * scale).rounded()))
+            config.showsCursor = true
+            let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+            guard let data = Self.jpeg(image) else { throw DesktopError.captureFailed }
+            jpeg = data
+            imageWidth = image.width
+            imageHeight = image.height
+        } else if bounds.width <= 0 || bounds.height <= 0 {
             throw DesktopError.noDisplay
         }
-        // Leave Kestrel's own windows (chat, stop panel) out of what the model sees.
-        let own = content.applications.filter { $0.processID == ProcessInfo.processInfo.processIdentifier }
-        let filter = SCContentFilter(display: display, excludingApplications: own, exceptingWindows: [])
-        let bounds = CGDisplayBounds(display.displayID)
-        let scale = min(1.0, Double(maxImageSide) / Double(max(bounds.width, bounds.height)))
-        let config = SCStreamConfiguration()
-        config.width = max(1, Int((bounds.width * scale).rounded()))
-        config.height = max(1, Int((bounds.height * scale).rounded()))
-        config.showsCursor = true
-        let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
-        guard let jpeg = Self.jpeg(image) else { throw DesktopError.captureFailed }
 
         let front = await Self.frontmost(fallbackHeight: Double(bounds.height))
         var elements: [ElementInfo] = []
         var truncated = false
         var focused: ElementInfo?
+        var windowTitle: String?
         var table: [Int: AXUIElement] = [:]
         if AXIsProcessTrusted(), let pid = front.pid {
             let reader = AXReader(pid: pid, screen: ScreenRect(bounds))
             (elements, table, truncated) = reader.elements(limit: ContextBuilder.maxElementsListed)
             focused = reader.focusedElement()
+            windowTitle = reader.windowTitle()
         }
         let id = storeHandles(table)
 
-        return Snapshot(id: id, jpeg: jpeg, imageWidth: image.width, imageHeight: image.height,
+        return Snapshot(id: id, jpeg: jpeg, imageWidth: imageWidth, imageHeight: imageHeight,
                         display: ScreenRect(bounds), appName: front.name ?? "unknown",
                         bundleID: front.bundleID, focused: focused, elements: elements,
-                        elementsTruncated: truncated, cursor: (x: front.cursorX, y: front.cursorY))
+                        elementsTruncated: truncated, cursor: (x: front.cursorX, y: front.cursorY),
+                        windowTitle: windowTitle)
     }
 
     /// Frontmost app and pointer, read on the main actor (AppKit) and returned as plain values.
@@ -356,6 +372,14 @@ struct AXReader {
               let role = Self.string(el, kAXRoleAttribute) else { return nil }
         guard role == "AXSecureTextField" || Self.string(el, kAXSubroleAttribute) == "AXSecureTextField" else { return nil }
         return Self.frame(el)
+    }
+
+    /// Title of the focused (or main) window.
+    func windowTitle() -> String? {
+        guard let window = Self.element(app, kAXFocusedWindowAttribute) ?? Self.element(app, kAXMainWindowAttribute),
+              let title = Self.string(window, kAXTitleAttribute),
+              !title.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
+        return title
     }
 
     func focusedElement() -> ElementInfo? {
