@@ -29,6 +29,8 @@ final class AppState: ObservableObject {
     @Published private(set) var currentChatID: UUID?
     /// The run card of the task in progress.
     @Published private(set) var liveRunID: UUID?
+    /// The assistant bubble filling in while a reply streams; the finished reply replaces its text.
+    private var typingID: UUID?
     @Published private(set) var isPaused = false
     @Published var draft = ""
     @Published var status = "Ready"
@@ -183,7 +185,12 @@ final class AppState: ObservableObject {
     }
 
     static func storedModel(_ provider: LLMProvider, _ defaults: UserDefaults) -> String {
-        if let saved = defaults.string(forKey: "model.\(provider.rawValue)") { return saved }
+        if let saved = defaults.string(forKey: "model.\(provider.rawValue)") {
+            // A model the service switched off fails every request and forces a slow fallback.
+            let current = LLMProvider.replacingRetired(saved)
+            if current != saved { defaults.set(current, forKey: "model.\(provider.rawValue)") }
+            return current
+        }
         // Before 2.1 the only model setting was Gemini's, under "model".
         if provider == .gemini, let old = defaults.string(forKey: "model") { return old }
         return provider.defaultModel
@@ -265,9 +272,8 @@ final class AppState: ObservableObject {
         var out: [TaskKind: TaskRoute] = [:]
         for kind in TaskKind.allCases {
             if let raw = d.string(forKey: "route.\(kind.rawValue).provider") {
-                var model = d.string(forKey: "route.\(kind.rawValue).model") ?? ""
-                // Google retired gemini-2.5-flash-lite for new users; 3.5 Flash-Lite replaces it.
-                if model == "gemini-2.5-flash-lite" { model = "gemini-3.5-flash-lite" }
+                // Models a service retired (gemini-2.5-flash-lite, NVIDIA's Llama 4) move to their replacement.
+                let model = LLMProvider.replacingRetired(d.string(forKey: "route.\(kind.rawValue).model") ?? "")
                 out[kind] = TaskRoute(provider: LLMProvider(rawValue: raw), model: model)
             } else {
                 out[kind] = TaskRoute.defaultRoute(for: kind)
@@ -600,29 +606,30 @@ final class AppState: ObservableObject {
         conversation.append("User: \(task)")
         switch outcome {
         case .done(let summary):
-            let isRepeat = messages.last?.text == summary
-            if !summary.isEmpty, !isRepeat {
-                messages.append(ChatMessage(kind: .assistant, text: summary))
-            }
+            let isRepeat = typingID == nil && messages.last?.text == summary
+            if !isRepeat { settleReply(summary) } else { typingID = nil }
             conversation.append("Kestrel: \(summary.isEmpty ? "done" : summary)")
             if voiceConversation, !summary.isEmpty, !isRepeat { speakAloud(summary) }
             status = "Done"
         case .asked(let question):
-            messages.append(ChatMessage(kind: .assistant, text: question))
+            if typingID != nil { settleReply(question) } else { messages.append(ChatMessage(kind: .assistant, text: question)) }
             if speakReplies || handsFree { speakAloud(question) }
             conversation.append("Kestrel asked: \(question)")
             status = "Waiting for your answer"
             waitingForAnswer = true
         case .stopped(let agentWhy):
+            dropTyping()
             let why = stopReason ?? agentWhy
             messages.append(ChatMessage(kind: .notice, text: why))
             conversation.append("Kestrel: stopped (\(why))")
             status = "Stopped"
         case .failed(let why):
+            dropTyping()
             messages.append(ChatMessage(kind: .error, text: why))
             conversation.append("Kestrel: failed (\(why))")
             status = "Error"
         case .outOfSteps(let n):
+            dropTyping()
             messages.append(ChatMessage(kind: .notice, text: "I stopped after \(n) steps without finishing. Tell me how to continue, or raise the step limit in Settings."))
             conversation.append("Kestrel: ran out of steps")
             status = "Out of steps"
@@ -630,6 +637,26 @@ final class AppState: ObservableObject {
         if conversation.count > 16 { conversation.removeFirst(conversation.count - 16) }
         exitRunMode()
         handsFreeDidFinish(outcome)
+    }
+
+    /// Puts a finished reply in the streaming bubble if there is one, else in a new bubble.
+    /// Returns false if the same text is already the last message.
+    @discardableResult
+    private func settleReply(_ text: String) -> Bool {
+        defer { typingID = nil }
+        if let id = typingID, let i = messages.firstIndex(where: { $0.id == id }) {
+            if text.isEmpty { messages.remove(at: i) } else { messages[i].text = text }
+            return true
+        }
+        guard !text.isEmpty, messages.last?.text != text else { return false }
+        messages.append(ChatMessage(kind: .assistant, text: text))
+        return true
+    }
+
+    /// Drops a half-streamed bubble (the run stopped or failed mid-line).
+    private func dropTyping() {
+        if let id = typingID, let i = messages.firstIndex(where: { $0.id == id }) { messages.remove(at: i) }
+        typingID = nil
     }
 
     private static func outcomeLabel(_ outcome: AgentOutcome) -> String {
@@ -663,8 +690,17 @@ final class AppState: ObservableObject {
                 messages.append(ChatMessage(kind: .action, text: a))
             }
         case .say(let t):
-            messages.append(ChatMessage(kind: .assistant, text: t))
+            if typingID != nil { settleReply(t) } else { messages.append(ChatMessage(kind: .assistant, text: t)) }
             if speakReplies || handsFree { speakAloud(t) }
+        case .typing(let t):
+            hud.status = t
+            if let id = typingID, let i = messages.firstIndex(where: { $0.id == id }) {
+                messages[i].text = t
+            } else {
+                let m = ChatMessage(kind: .assistant, text: t)
+                typingID = m.id
+                messages.append(m)
+            }
         case .notice(let n):
             messages.append(ChatMessage(kind: .notice, text: n))
         case .remember(let fact):

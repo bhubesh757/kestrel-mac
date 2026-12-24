@@ -185,7 +185,9 @@ public final class FallbackPlanner: PlannerModel, @unchecked Sendable {
         if let e = error as? GeminiError, e == .badModelName { return true }
         if error is URLError { return true }
         let (code, message) = details(error)
-        if let code, [400, 401, 403, 404].contains(code) { return true }
+        // 410: a retired model. 502/503: the service is down or overloaded (NVIDIA's free tier
+        // answers 503 "content safety screening is temporarily unavailable" often), so try the next one.
+        if let code, [400, 401, 403, 404, 410, 502, 503].contains(code) { return true }
         let text = message.lowercased()
         return ["model not found", "does not exist", "not supported", "does not support", "must be a string", "image",
                 "no longer available", "user not found", "invalid api key", "unauthorized"]

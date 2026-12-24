@@ -226,9 +226,48 @@ public struct LineSplitter: Sendable {
         return out
     }
 
+    /// The unfinished line received so far (no newline yet).
+    public var pending: String { buffer }
+
     public mutating func flush() -> [String] {
         defer { buffer = "" }
         let rest = buffer.trimmingCharacters(in: .whitespaces)
         return rest.isEmpty ? [] : [buffer]
+    }
+}
+
+/// The words of a `say`, `ask` or `done` line that is still arriving, so the chat can show them
+/// as they stream instead of waiting for the whole line.
+public enum PartialReply {
+    /// The text so far, unescaped, or nil if `line` doesn't start a quoted reply.
+    public static func text(fromPartialLine line: String) -> String? {
+        let t = line.drop { $0 == " " || $0 == "\t" }
+        var verbEnd = t.startIndex
+        while verbEnd < t.endIndex, t[verbEnd].isLetter { verbEnd = t.index(after: verbEnd) }
+        let verb = t[t.startIndex..<verbEnd].lowercased()
+        guard verb == "say" || verb == "ask" || verb == "done" else { return nil }
+        var rest = t[verbEnd...].drop { $0 == " " }
+        guard let open = rest.first, open == "\"" || open == "\u{201C}" else { return nil }
+        rest = rest.dropFirst()
+        let close: Character = open == "\"" ? "\"" : "\u{201D}"
+        var out = ""
+        var escaped = false
+        for ch in rest {
+            if escaped {
+                switch ch {
+                case "n": out.append("\n")
+                case "t": out.append("\t")
+                default: out.append(ch)
+                }
+                escaped = false
+            } else if ch == "\\" {
+                escaped = true
+            } else if ch == close {
+                break
+            } else {
+                out.append(ch)
+            }
+        }
+        return out
     }
 }

@@ -109,6 +109,8 @@ public enum AgentEvent: Sendable, Equatable {
     case status(String)
     case action(String)
     case say(String)
+    /// The words of a reply line still arriving; replaced by `.say` or the run's outcome when it completes.
+    case typing(String)
     case notice(String)
     /// The model asked to remember a lasting fact about the user.
     case remember(String)
@@ -315,10 +317,12 @@ public final class Agent: @unchecked Sendable {
                 var splitter = LineSplitter()
                 do {
                     var ended = false
+                    var shown = ""
                     for try await delta in model.stream(system: system, turns: turns) {
                         if stopRequested { return .stopped("Stopped.") }
                         reply += delta
                         for line in splitter.feed(delta) {
+                            shown = ""
                             switch await handle(line, snap, &state) {
                             case .next: continue
                             case .endTurn: ended = true
@@ -327,6 +331,12 @@ public final class Agent: @unchecked Sendable {
                             if ended { break }
                         }
                         if ended { break }
+                        // Show a reply's words as they arrive instead of when its line ends.
+                        if let partial = PartialReply.text(fromPartialLine: splitter.pending),
+                           !partial.isEmpty, partial != shown {
+                            shown = partial
+                            await observer?.agent(.typing(partial))
+                        }
                     }
                     if !ended {
                         for line in splitter.flush() {

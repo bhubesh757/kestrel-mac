@@ -17,7 +17,7 @@ struct OpenAIClient: PlannerModel {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             if !apiKey.isEmpty { req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization") }
             req.httpBody = try OpenAIChatAPI.requestBody(model: model, system: system, turns: turns,
-                                                      images: LLMProvider.acceptsImages(model: model))
+                                                      images: provider.acceptsImages && LLMProvider.acceptsImages(model: model))
             return req
         }, parse: { try OpenAIChatAPI.texts(fromSSELine: $0) })
     }

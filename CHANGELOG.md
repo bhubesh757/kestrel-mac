@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.3.2
+
+- NVIDIA: the Llama 4 models were retired on 2026-07-27, so every NVIDIA request failed and fell back to another provider. The default is now Nemotron 3.5 Lightning (answers in 2-6 s on the free tier); Nemotron Nano Omni, Nemotron Super VL and Thinking Machines' Inkling 2 Mini/Small are in the list. A saved retired model is moved over on launch.
+- NVIDIA requests go without screenshots: its free tier currently refuses every image with 503.
+- A 503 or 410 from a provider now switches to the next one instead of failing the task.
+- Replies stream into the chat word by word instead of appearing when the whole line has arrived.
+- Reasoning models (Inkling, gpt-oss) are asked for low reasoning effort, so the first words come sooner.
+- Voice: when on-device recognition hears speech but returns no words (macOS can report it ready while its model isn't), Kestrel replays the audio to Apple's server recognizer and uses it from then on, for push-to-talk and hands-free.
+
 ## 2.3.1
 
 - Voice conversations: after you speak a command (mic button, floating bar or ⌃⌥Space), Kestrel keeps listening for the next one. No click and no wake word needed. When a task finishes it speaks the result, plays a soft tick and waits. Say “close”, “goodbye”, “that's all” or “stop listening” to end it. Commands like “close Chrome” still run as tasks.

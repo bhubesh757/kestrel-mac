@@ -217,6 +217,37 @@ final class FallbackImageErrorTests: XCTestCase {
     func testImageRejectionOnBackupIsUnavailable() {
         XCTAssertTrue(FallbackPlanner.isUnavailableError(ProviderError.http("Groq", 400, "messages[1].content must be a string")))
         XCTAssertTrue(FallbackPlanner.isUnavailableError(ProviderError.api("The model server", "model does not support images")))
+        XCTAssertTrue(FallbackPlanner.isUnavailableError(ProviderError.http("NVIDIA", 503, "content safety screening is temporarily unavailable")))
+        XCTAssertTrue(FallbackPlanner.isUnavailableError(ProviderError.http("NVIDIA", 410, "Gone")))
         XCTAssertFalse(FallbackPlanner.isLimitError(ProviderError.http("Groq", 400, "messages[1].content must be a string")))
+    }
+
+    func testRetiredNvidiaModelsMoveToNemotron() {
+        XCTAssertEqual(LLMProvider.nvidia.defaultModel, "nvidia/nemotron-3.5-lightning-30b-a3b")
+        XCTAssertTrue(LLMProvider.nvidia.suggestedModels.contains("thinkingmachines/inkling-2-mini"))
+        XCTAssertFalse(LLMProvider.nvidia.acceptsImages)
+        XCTAssertEqual(LLMProvider.replacingRetired("meta/llama-4-maverick-17b-128e-instruct"), "nvidia/nemotron-3.5-lightning-30b-a3b")
+        XCTAssertEqual(LLMProvider.replacingRetired("gemini-2.5-flash-lite"), "gemini-3.5-flash-lite")
+        XCTAssertEqual(LLMProvider.replacingRetired("openai/gpt-oss-120b"), "openai/gpt-oss-120b")
+    }
+
+    func testReasoningModelsAskForLowEffort() throws {
+        let turns = [ChatTurn(role: .user, text: "hi")]
+        let inkling = try OpenAIChatAPI.requestBody(model: "thinkingmachines/inkling-2-mini", system: "s", turns: turns)
+        let obj = try XCTUnwrap(JSONSerialization.jsonObject(with: inkling) as? [String: Any])
+        XCTAssertEqual(obj["reasoning_effort"] as? String, "low")
+        let plain = try OpenAIChatAPI.requestBody(model: "mistral-small-latest", system: "s", turns: turns)
+        let obj2 = try XCTUnwrap(JSONSerialization.jsonObject(with: plain) as? [String: Any])
+        XCTAssertNil(obj2["reasoning_effort"])
+    }
+
+    func testPartialReplyText() {
+        XCTAssertEqual(PartialReply.text(fromPartialLine: #"say "Hello wor"#), "Hello wor")
+        XCTAssertEqual(PartialReply.text(fromPartialLine: #"done "It is 12\n and \"twelve\""#), "It is 12\n and \"twelve\"")
+        XCTAssertEqual(PartialReply.text(fromPartialLine: "ask \u{201C}Which one"), "Which one")
+        XCTAssertEqual(PartialReply.text(fromPartialLine: #"say "done" trailing"#), "done")
+        XCTAssertNil(PartialReply.text(fromPartialLine: "click 5 5"))
+        XCTAssertNil(PartialReply.text(fromPartialLine: "sa"))
+        XCTAssertNil(PartialReply.text(fromPartialLine: "saying \"x"))
     }
 }

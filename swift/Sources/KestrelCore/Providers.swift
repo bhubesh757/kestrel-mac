@@ -52,7 +52,11 @@ public enum LLMProvider: String, CaseIterable, Sendable {
         case .sambanova: return ["Llama-4-Maverick-17B-128E-Instruct"]
         case .mistral: return ["mistral-small-latest", "pixtral-12b-2409", "pixtral-large-latest"]
         case .cloudflare: return ["@cf/meta/llama-4-scout-17b-16e-instruct", "@cf/meta/llama-3.2-11b-vision-instruct"]
-        case .nvidia: return ["meta/llama-4-maverick-17b-128e-instruct", "meta/llama-4-scout-17b-16e-instruct"]
+        // NVIDIA retired the Llama 4 models on 2026-07-27. Measured 2026-12-24 on the free tier: Nemotron 3.5
+        // Lightning and Nano Omni answer in 2-6 s; Inkling 2 takes 30-55 s and often returns 503.
+        case .nvidia: return ["nvidia/nemotron-3.5-lightning-30b-a3b", "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+                              "nvidia/nemotron-3.5-super-vl-120b-a12b",
+                              "thinkingmachines/inkling-2-mini", "thinkingmachines/inkling-2-small"]
         case .huggingface: return ["Qwen/Qwen2.5-VL-7B-Instruct", "Qwen/Qwen2.5-VL-72B-Instruct"]
         case .cohere: return ["c4ai-aya-vision-32b", "c4ai-aya-vision-8b"]
         case .openaiCompatible: return ["qwen2.5vl:3b", "gemma3:4b", "llama3.2-vision"]
@@ -115,6 +119,26 @@ public enum LLMProvider: String, CaseIterable, Sendable {
         return out
     }
 
+    /// Model ids a service has switched off, and what to use instead. Saved settings are moved over on load.
+    public static let retiredModels: [String: String] = [
+        "meta/llama-4-maverick-17b-128e-instruct": "nvidia/nemotron-3.5-lightning-30b-a3b",
+        "meta/llama-4-scout-17b-16e-instruct": "nvidia/nemotron-3.5-lightning-30b-a3b",
+        "gemini-2.5-flash-lite": "gemini-3.5-flash-lite",
+    ]
+
+    /// `model`, or its replacement if the service has retired it.
+    public static func replacingRetired(_ model: String) -> String {
+        retiredModels[model.trimmingCharacters(in: .whitespacesAndNewlines)] ?? model
+    }
+
+    /// Reasoning models that think before answering; asked for low effort so the first words come sooner.
+    public static let reasoningModelMarkers = ["inkling", "gpt-oss"]
+
+    public static func isReasoningModel(_ model: String) -> Bool {
+        let id = model.lowercased()
+        return reasoningModelMarkers.contains { id.contains($0) }
+    }
+
     /// Fragments of model ids known to take text only; screenshots are left out of their requests.
     public static let textOnlyModelMarkers = ["gpt-oss", "deepseek-r1", "qwen3-32b", "llama-3.3-70b", "kimi-k2",
                                               "llama-3.1-8b", "compound"]
@@ -124,6 +148,10 @@ public enum LLMProvider: String, CaseIterable, Sendable {
         let id = model.lowercased()
         return !textOnlyModelMarkers.contains { id.contains($0) }
     }
+
+    /// False where the service currently refuses image input whatever the model: NVIDIA's free tier
+    /// answers every image request with 503 "content safety screening is temporarily unavailable".
+    public var acceptsImages: Bool { self != .nvidia }
 
     /// Local servers usually need none; a key is still sent if one is saved.
     public var needsKey: Bool { self != .openaiCompatible }
@@ -252,7 +280,8 @@ public enum OpenAIChatAPI {
                                             ["type": "image_url", "image_url": image] as [String: Any]]
             messages.append(["role": role, "content": content] as [String: Any])
         }
-        let body: [String: Any] = ["model": model, "stream": true, "messages": messages]
+        var body: [String: Any] = ["model": model, "stream": true, "messages": messages]
+        if LLMProvider.isReasoningModel(model) { body["reasoning_effort"] = "low" }
         return try JSONSerialization.data(withJSONObject: body, options: [])
     }
 
