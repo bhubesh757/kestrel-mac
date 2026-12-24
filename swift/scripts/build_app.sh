@@ -6,9 +6,12 @@ cd "$(dirname "$0")/.."
 CONFIG="${1:-release}"
 APP="build/Kestrel.app"
 
-echo "==> swift build -c $CONFIG"
-swift build -c "$CONFIG"
-BIN="$(swift build -c "$CONFIG" --show-bin-path)/Kestrel"
+# UNIVERSAL=1 builds one binary for Apple silicon and Intel (used by CI on Intel runners).
+ARCH_FLAGS=()
+if [ "${UNIVERSAL:-0}" = "1" ]; then ARCH_FLAGS=(--arch arm64 --arch x86_64); fi
+echo "==> swift build -c $CONFIG ${ARCH_FLAGS[*]:-}"
+swift build -c "$CONFIG" ${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"}
+BIN="$(swift build -c "$CONFIG" ${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"} --show-bin-path)/Kestrel"
 
 echo "==> assembling $APP"
 rm -rf "$APP"

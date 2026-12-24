@@ -50,41 +50,83 @@ final class MacDesktop: Desktop, @unchecked Sendable {
 
     // MARK: Snapshot
 
-    func snapshot() async throws -> Snapshot {
-        guard CGPreflightScreenCaptureAccess() else { throw DesktopError.noScreenRecording }
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-        let mainID = CGMainDisplayID()
-        guard let display = content.displays.first(where: { $0.displayID == mainID }) ?? content.displays.first else {
+    /// With `includeImage` false nothing touches ScreenCaptureKit (not even SCShareableContent): only
+    /// Accessibility and the window list's names are read, so macOS shows no screen-recording indicator.
+    func snapshot(includeImage: Bool) async throws -> Snapshot {
+        var bounds = CGDisplayBounds(CGMainDisplayID())
+        var jpeg = Data()
+        var imageWidth = 0
+        var imageHeight = 0
+        if includeImage {
+            guard CGPreflightScreenCaptureAccess() else { throw DesktopError.noScreenRecording }
+            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+            let mainID = CGMainDisplayID()
+            guard let display = content.displays.first(where: { $0.displayID == mainID }) ?? content.displays.first else {
+                throw DesktopError.noDisplay
+            }
+            // Leave Kestrel's own windows (chat, stop panel) out of what the model sees.
+            let own = content.applications.filter { $0.processID == ProcessInfo.processInfo.processIdentifier }
+            let filter = SCContentFilter(display: display, excludingApplications: own, exceptingWindows: [])
+            bounds = CGDisplayBounds(display.displayID)
+            let scale = min(1.0, Double(maxImageSide) / Double(max(bounds.width, bounds.height)))
+            let config = SCStreamConfiguration()
+            config.width = max(1, Int((bounds.width * scale).rounded()))
+            config.height = max(1, Int((bounds.height * scale).rounded()))
+            config.showsCursor = true
+            let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+            guard let data = Self.jpeg(image) else { throw DesktopError.captureFailed }
+            jpeg = data
+            imageWidth = image.width
+            imageHeight = image.height
+        } else if bounds.width <= 0 || bounds.height <= 0 {
             throw DesktopError.noDisplay
         }
-        // Leave Kestrel's own windows (chat, stop panel) out of what the model sees.
-        let own = content.applications.filter { $0.processID == ProcessInfo.processInfo.processIdentifier }
-        let filter = SCContentFilter(display: display, excludingApplications: own, exceptingWindows: [])
-        let bounds = CGDisplayBounds(display.displayID)
-        let scale = min(1.0, Double(maxImageSide) / Double(max(bounds.width, bounds.height)))
-        let config = SCStreamConfiguration()
-        config.width = max(1, Int((bounds.width * scale).rounded()))
-        config.height = max(1, Int((bounds.height * scale).rounded()))
-        config.showsCursor = true
-        let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
-        guard let jpeg = Self.jpeg(image) else { throw DesktopError.captureFailed }
 
         let front = await Self.frontmost(fallbackHeight: Double(bounds.height))
         var elements: [ElementInfo] = []
         var truncated = false
         var focused: ElementInfo?
+        var windowTitle: String?
+        var url: String?
+        var selectedText: String?
         var table: [Int: AXUIElement] = [:]
         if AXIsProcessTrusted(), let pid = front.pid {
             let reader = AXReader(pid: pid, screen: ScreenRect(bounds))
             (elements, table, truncated) = reader.elements(limit: ContextBuilder.maxElementsListed)
             focused = reader.focusedElement()
+            windowTitle = reader.windowTitle()
+            url = reader.documentURL(bundleID: front.bundleID)
+            selectedText = reader.selectedText()
         }
+        let windows = Self.visibleWindows(excludingPID: front.pid)
         let id = storeHandles(table)
 
-        return Snapshot(id: id, jpeg: jpeg, imageWidth: image.width, imageHeight: image.height,
+        return Snapshot(id: id, jpeg: jpeg, imageWidth: imageWidth, imageHeight: imageHeight,
                         display: ScreenRect(bounds), appName: front.name ?? "unknown",
                         bundleID: front.bundleID, focused: focused, elements: elements,
-                        elementsTruncated: truncated, cursor: (x: front.cursorX, y: front.cursorY))
+                        elementsTruncated: truncated, cursor: (x: front.cursorX, y: front.cursorY),
+                        windowTitle: windowTitle, visibleWindows: windows, url: url, selectedText: selectedText)
+    }
+
+    /// On-screen windows of other apps as "App — Title", from the window server's list. This reads names
+    /// only (titles are blank without Screen Recording permission) and never captures pixels, so it
+    /// shows no recording indicator.
+    static func visibleWindows(excludingPID front: pid_t?) -> [String] {
+        let own = ProcessInfo.processInfo.processIdentifier
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+                as? [[String: Any]] else { return [] }
+        var out: [String] = []
+        for w in list {
+            guard (w[kCGWindowLayer as String] as? Int) == 0,
+                  let pid = (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value, pid != own,
+                  let app = w[kCGWindowOwnerName as String] as? String, !app.isEmpty else { continue }
+            let title = (w[kCGWindowName as String] as? String)?.trimmingCharacters(in: .whitespaces) ?? ""
+            var entry = title.isEmpty ? app : "\(app) — \(title)"
+            if pid == front { entry += " (frontmost)" }
+            if !out.contains(entry) { out.append(entry) }
+            if out.count >= 15 { break }
+        }
+        return out
     }
 
     /// Frontmost app and pointer, read on the main actor (AppKit) and returned as plain values.
@@ -341,13 +383,87 @@ struct AXReader {
         return ""
     }
 
+    /// Roles whose value is worth listing next to the name (text in a field, a checkbox state, a slider level).
+    static let valued: Set<String> = [
+        "AXTextField", "AXTextArea", "AXComboBox", "AXSearchField", "AXCheckBox", "AXRadioButton", "AXSlider",
+        "AXPopUpButton", "AXIncrementor",
+    ]
+
+    /// An element's value as short text (strings and numbers only).
+    static func valueText(_ el: AXUIElement) -> String? {
+        var v: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(el, kAXValueAttribute as CFString, &v) == .success, let v else { return nil }
+        if let s = v as? String { return s.isEmpty ? nil : String(s.prefix(200)) }
+        if let n = v as? NSNumber { return n.stringValue }
+        return nil
+    }
+
     static func info(_ el: AXUIElement, id: Int, inDialog: Bool) -> ElementInfo? {
         guard let role = string(el, kAXRoleAttribute), let f = frame(el), f.width > 0, f.height > 0 else { return nil }
         let subrole = string(el, kAXSubroleAttribute)
+        let secure = role == "AXSecureTextField" || subrole == "AXSecureTextField"
+        // A secure field's value is the password: never read it.
+        let value = !secure && valued.contains(role) ? valueText(el) : nil
         return ElementInfo(id: id, role: role, subrole: subrole, name: name(el, role: role),
                            centerX: Double(f.midX), centerY: Double(f.midY),
-                           isSecure: role == "AXSecureTextField" || subrole == "AXSecureTextField",
-                           inDialog: inDialog, isEnabled: bool(el, kAXEnabledAttribute) ?? true)
+                           isSecure: secure,
+                           inDialog: inDialog, isEnabled: bool(el, kAXEnabledAttribute) ?? true, value: value)
+    }
+
+    /// Text selected in the focused element; nothing from password fields.
+    func selectedText() -> String? {
+        guard let el = Self.element(app, kAXFocusedUIElementAttribute),
+              let role = Self.string(el, kAXRoleAttribute), role != "AXSecureTextField",
+              Self.string(el, kAXSubroleAttribute) != "AXSecureTextField",
+              let text = Self.string(el, kAXSelectedTextAttribute),
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return String(text.prefix(1000))
+    }
+
+    static let browsers: Set<String> = [
+        "com.apple.Safari", "com.apple.SafariTechnologyPreview", "com.google.Chrome", "com.google.Chrome.canary",
+        "com.microsoft.edgemac", "com.brave.Browser", "company.thebrowser.Browser", "com.vivaldi.Vivaldi",
+        "com.operasoftware.Opera", "org.chromium.Chromium", "org.mozilla.firefox",
+    ]
+
+    /// A URL attribute as text (AXURL is a CFURL; AXDocument is a string).
+    static func urlText(_ el: AXUIElement, _ attr: String) -> String? {
+        var v: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(el, attr as CFString, &v) == .success, let v else { return nil }
+        if let u = v as? NSURL { return u.absoluteString }
+        if let s = v as? String, !s.isEmpty { return s }
+        return nil
+    }
+
+    /// The page URL of a browser window (its web area's AXURL, else the address bar's text), or the
+    /// focused window's AXDocument for other apps.
+    func documentURL(bundleID: String?) -> String? {
+        guard let window = Self.element(app, kAXFocusedWindowAttribute) ?? Self.element(app, kAXMainWindowAttribute) else {
+            return nil
+        }
+        if let doc = Self.urlText(window, "AXDocument") { return doc }
+        guard let bundleID, Self.browsers.contains(bundleID) else { return nil }
+        var queue: [AXUIElement] = [window]
+        var head = 0
+        var addressBar: String?
+        while head < queue.count, head < 800 {
+            let el = queue[head]
+            head += 1
+            let role = Self.string(el, kAXRoleAttribute) ?? ""
+            if role == "AXWebArea" {
+                if let u = Self.urlText(el, "AXURL") { return u }
+                continue  // the page itself holds no address bar
+            }
+            if addressBar == nil, role == "AXTextField" {
+                let label = [Self.string(el, kAXDescriptionAttribute), Self.string(el, "AXIdentifier"),
+                             Self.string(el, kAXTitleAttribute)].compactMap { $0 }.joined(separator: " ").lowercased()
+                if label.contains("address") || label.contains("smart search") || label.contains("url") {
+                    addressBar = Self.valueText(el)
+                }
+            }
+            queue.append(contentsOf: Self.children(el))
+        }
+        return addressBar
     }
 
     /// Frame of the focused element when it is a password field.
@@ -356,6 +472,14 @@ struct AXReader {
               let role = Self.string(el, kAXRoleAttribute) else { return nil }
         guard role == "AXSecureTextField" || Self.string(el, kAXSubroleAttribute) == "AXSecureTextField" else { return nil }
         return Self.frame(el)
+    }
+
+    /// Title of the focused (or main) window.
+    func windowTitle() -> String? {
+        guard let window = Self.element(app, kAXFocusedWindowAttribute) ?? Self.element(app, kAXMainWindowAttribute),
+              let title = Self.string(window, kAXTitleAttribute),
+              !title.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
+        return title
     }
 
     func focusedElement() -> ElementInfo? {
@@ -372,6 +496,9 @@ struct AXReader {
         var queue: [(AXUIElement, Bool, Int)] = [(window, windowIsDialog, 0)]
         var out: [ElementInfo] = []
         var table: [Int: AXUIElement] = [:]
+        // Readable text (labels, headings, page text) so questions about the window rarely need a screenshot.
+        var texts: [(AXUIElement, ElementInfo)] = []
+        let textBudget = min(40, limit / 3)
         var visited = 0
         var truncated = false
         var head = 0
@@ -387,8 +514,19 @@ struct AXReader {
                 if out.count >= limit { truncated = true; break }
                 out.append(info)
                 table[info.id] = el
+            } else if role == "AXStaticText", texts.count < textBudget,
+                      let info = Self.info(el, id: 0, inDialog: dialog),
+                      !info.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                      screen.contains(x: info.centerX, y: info.centerY) {
+                texts.append((el, info))
             }
             for child in Self.children(el) { queue.append((child, dialog, depth + 1)) }
+        }
+        for (el, text) in texts where out.count < limit {
+            var info = text
+            info.id = out.count + 1
+            out.append(info)
+            table[info.id] = el
         }
         // Sheets and dialogs sit on top: list them first so the model prefers them.
         let ordered = out.filter(\.inDialog) + out.filter { !$0.inDialog }

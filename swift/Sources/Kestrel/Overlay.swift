@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import KestrelCore
 
 /// One thing Kestrel has drawn on the screen. Coordinates are global screen points, origin top-left.
 struct OverlayMark: Equatable {
@@ -126,7 +127,8 @@ final class OverlayView: NSView {
     var cursor: CGPoint?
     var marks: [OverlayMark] = []
 
-    private let accent = NSColor(calibratedRed: 0.20, green: 0.55, blue: 1.0, alpha: 1)
+    // Kestrel pink, matching the app theme (KTheme.pink).
+    private let accent = NSColor(calibratedRed: 0.96, green: 0.27, blue: 0.52, alpha: 1)
     private let guideColor = NSColor(calibratedRed: 1.0, green: 0.62, blue: 0.10, alpha: 1)
 
     override var isFlipped: Bool { true }
@@ -185,22 +187,19 @@ final class OverlayView: NSView {
         }
     }
 
-    /// Kestrel's own pointer: a blue arrow with a white edge and a soft glow, unlike the system cursor.
+    /// Kestrel's own pointer: a small pink arrow with a white edge and a soft glow, unlike the system cursor.
     private func drawCursor(at p: CGPoint) {
-        glow(accent, radius: 16) {
+        let scale = CursorShape.defaultScale
+        glow(accent, radius: CursorShape.glowRadius(scale: scale)) {
+            let points = CursorShape.points(tip: p, scale: scale)
             let path = NSBezierPath()
-            path.move(to: p)
-            path.line(to: CGPoint(x: p.x, y: p.y + 20))
-            path.line(to: CGPoint(x: p.x + 5, y: p.y + 15))
-            path.line(to: CGPoint(x: p.x + 9, y: p.y + 23))
-            path.line(to: CGPoint(x: p.x + 12.5, y: p.y + 21.5))
-            path.line(to: CGPoint(x: p.x + 8.5, y: p.y + 14))
-            path.line(to: CGPoint(x: p.x + 15, y: p.y + 14))
+            path.move(to: points[0])
+            for point in points.dropFirst() { path.line(to: point) }
             path.close()
             accent.setFill()
             path.fill()
             NSColor.white.setStroke()
-            path.lineWidth = 1.6
+            path.lineWidth = CursorShape.strokeWidth(scale: scale)
             path.lineJoinStyle = .round
             path.stroke()
         }

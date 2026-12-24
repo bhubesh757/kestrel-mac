@@ -11,7 +11,10 @@ permissions:
 jobs:
   release:
     name: Build and publish Kestrel.dmg
-    runs-on: macos-15
+    # Intel runners with a universal build, as in CI (the arm64 macOS pool is often starved).
+    runs-on: macos-15-intel
+    env:
+      UNIVERSAL: "1"
     defaults:
       run:
         working-directory: swift

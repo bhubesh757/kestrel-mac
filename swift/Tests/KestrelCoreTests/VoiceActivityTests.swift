@@ -102,4 +102,25 @@ final class VoiceActivityTests: XCTestCase {
         XCTAssertNil(VoiceCommandWords.stripWakeWord("Kestrels are birds", wakeWord: "Kestrel"))
         XCTAssertNil(VoiceCommandWords.stripWakeWord("hello", wakeWord: ""))
     }
+
+    func testIsCloseEndsConversation() {
+        for phrase in ["close", "Close.", "Kestrel, close", "close Kestrel", "Hey Kestrel close",
+                       "goodbye", "Bye!", "that's all", "Thats all", "thank you, that's all",
+                       "stop listening", "I'm done", "go to sleep"] {
+            XCTAssertTrue(VoiceCommandWords.isClose(phrase), phrase)
+        }
+    }
+
+    func testIsCloseLeavesTasksAlone() {
+        for phrase in ["close Chrome", "close the tab", "close this window", "open Instagram in Chrome",
+                       "stop", "say goodbye to Sam on WhatsApp", "exit full screen", ""] {
+            XCTAssertFalse(VoiceCommandWords.isClose(phrase), phrase)
+        }
+    }
+
+    func testStopIsNotClose() {
+        XCTAssertTrue(VoiceCommandWords.isStop("stop"))
+        XCTAssertFalse(VoiceCommandWords.isClose("stop"))
+        XCTAssertFalse(VoiceCommandWords.isStop("close"))
+    }
 }

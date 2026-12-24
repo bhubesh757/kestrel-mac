@@ -200,7 +200,7 @@ final class GateRuleFamilyTests: XCTestCase {
 final class ContextBuilderMoreTests: XCTestCase {
     func testConversationNotesFocusPointerAndElementCap() {
         var elements: [ElementInfo] = []
-        for i in 1...70 {
+        for i in 1...(ContextBuilder.maxElementsListed + 10) {
             elements.append(ElementInfo(id: i, role: "AXButton", name: "B\(i)", centerX: 10, centerY: 10, isEnabled: i != 1))
         }
         let snap = Snapshot(id: 1, jpeg: Data(), imageWidth: 100, imageHeight: 100,
@@ -219,8 +219,8 @@ final class ContextBuilderMoreTests: XCTestCase {
         XCTAssertTrue(text.contains("Pointer at: 250 750"))
         XCTAssertTrue(text.contains("Focused: text area \"Body\" @ 500 500"))
         XCTAssertTrue(text.contains("#1 button \"B1\" @ 100 100 (disabled)"))
-        XCTAssertTrue(text.contains("#60 button"))
-        XCTAssertFalse(text.contains("#61 button"))
+        XCTAssertTrue(text.contains("#\(ContextBuilder.maxElementsListed) button"))
+        XCTAssertFalse(text.contains("#\(ContextBuilder.maxElementsListed + 1) button"))
         XCTAssertTrue(text.contains("more not listed"))
         XCTAssertTrue(text.contains("Done so far: nothing"))
         XCTAssertFalse(text.contains("Feedback:"))
@@ -365,11 +365,16 @@ final class ScriptedDesktop: Desktop, @unchecked Sendable {
     var failSnapshot = false
     var failPerform = false
     var onPerform: (() -> Void)?
-    let elements = [ElementInfo(id: 7, role: "AXButton", name: "Send", centerX: 1, centerY: 1)]
+    /// One element by default: a sparse list, so every step right after an action gets a screenshot unless a test adds more.
+    var elements = [ElementInfo(id: 7, role: "AXButton", name: "Send", centerX: 1, centerY: 1)]
+    /// The includeImage flag of every snapshot call, in order.
+    var imageRequests: [Bool] = []
 
-    func snapshot() async throws -> Snapshot {
+    func snapshot(includeImage: Bool) async throws -> Snapshot {
+        imageRequests.append(includeImage)
         if failSnapshot { throw FakeError.noScreen }
-        return Snapshot(id: 1, jpeg: Data([9]), imageWidth: 100, imageHeight: 100,
+        return Snapshot(id: 1, jpeg: includeImage ? Data([9]) : Data(), imageWidth: includeImage ? 100 : 0,
+                        imageHeight: includeImage ? 100 : 0,
                         display: ScreenRect(x: 0, y: 0, width: 100, height: 100), appName: appName,
                         focused: focused, elements: elements)
     }
@@ -405,6 +410,43 @@ final class HarnessTests: XCTestCase {
         XCTAssertEqual(outcome, .stopped("Stopped."))
         XCTAssertEqual(desk.performed, [.click(x: 1, y: 1, button: .left, count: 1)])
         XCTAssertEqual(model.calls, 1)
+    }
+
+    func testPauseEndsTheStepAndResumeLooksAgain() async {
+        let model = ScriptedModel([.reply("click 1 1\nclick 2 2\n"), .reply("done \"ok\"")])
+        let desk = ScriptedDesktop()
+        let observer = RecordingObserver()
+        let agent = Agent(model: model, desktop: desk, confirmer: FakeConfirmer(true), observer: observer, config: config())
+        desk.onPerform = {
+            agent.pause()
+            Task {
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                agent.resume()
+            }
+        }
+        let outcome = await agent.run(task: "click things")
+        XCTAssertEqual(outcome, .done("ok"))
+        // The second click belonged to the step before the pause, so it never ran.
+        XCTAssertEqual(desk.performed, [.click(x: 1, y: 1, button: .left, count: 1)])
+        XCTAssertEqual(model.calls, 2)
+        XCTAssertTrue(model.seen[1].last?.text.contains("The user paused you") ?? false)
+        XCTAssertEqual(observer.events.filter { if case .step = $0 { return true } else { return false } }.count, 2)
+    }
+
+    func testStopWhilePausedStops() async {
+        let model = ScriptedModel([.reply("click 1 1\nclick 2 2\n")])
+        let desk = ScriptedDesktop()
+        let agent = Agent(model: model, desktop: desk, confirmer: FakeConfirmer(true), config: config())
+        desk.onPerform = {
+            agent.pause()
+            Task {
+                try? await Task.sleep(nanoseconds: 200_000_000)
+                agent.stop()
+            }
+        }
+        let outcome = await agent.run(task: "x")
+        XCTAssertEqual(outcome, .stopped("Stopped."))
+        XCTAssertEqual(desk.performed.count, 1)
     }
 
     func testRunClearsAnEarlierStop() async {
@@ -547,5 +589,33 @@ final class HarnessTests: XCTestCase {
         XCTAssertEqual(ActionText.describe(.press(KeyChord(modifiers: [.cmd], key: "q")), GateContext(appName: "Safari")), "Press cmd+q in Safari")
         XCTAssertEqual(ActionText.describe(.open("Notes"), finder), "Open Notes")
         XCTAssertEqual(ActionText.describe(.say(String(repeating: "x", count: 100)), finder), String(repeating: "x", count: 80) + "…")
+    }
+}
+
+/// A task is only complete once the model has seen the result of its last actions.
+final class VerifyBeforeDoneTests: XCTestCase {
+    func config() -> AgentConfig {
+        AgentConfig(maxTurns: 5, maxActionsPerTurn: 6, settleMilliseconds: 0, historyTurns: 3, retryDelayMilliseconds: 0)
+    }
+
+    func testDoneRightAfterActionsWaitsForTheNextScreen() async {
+        let model = ScriptedModel([.reply("click 1 1\npress return\ndone \"played the song\"\n"),
+                                   .reply("done \"played the song\"")])
+        let desk = ScriptedDesktop()
+        let outcome = await Agent(model: model, desktop: desk, confirmer: FakeConfirmer(true), config: config())
+            .run(task: "play a song")
+        XCTAssertEqual(outcome, .done("played the song"))
+        XCTAssertEqual(model.calls, 2)
+        XCTAssertEqual(desk.performed.count, 2)
+        let second = model.seen.count > 1 ? (model.seen[1].last?.text ?? "") : ""
+        XCTAssertTrue(second.contains("Check this screen"), second)
+    }
+
+    func testDoneWithoutActionsFinishesAtOnce() async {
+        let model = ScriptedModel([.reply("say \"Hi\"\ndone \"greeted\"")])
+        let outcome = await Agent(model: model, desktop: ScriptedDesktop(), confirmer: FakeConfirmer(true), config: config())
+            .run(task: "hi")
+        XCTAssertEqual(outcome, .done("greeted"))
+        XCTAssertEqual(model.calls, 1)
     }
 }
