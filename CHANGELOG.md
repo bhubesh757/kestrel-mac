@@ -7,6 +7,9 @@
 - A 503 or 410 from a provider now switches to the next one instead of failing the task.
 - Replies stream into the chat word by word instead of appearing when the whole line has arrived.
 - Reasoning models (Inkling, gpt-oss) are asked for low reasoning effort, so the first words come sooner.
+- Tasks no longer end before they're done: a done written in the same reply as actions now ends the step instead of the task, and the model confirms on the next screen. In Kestrel's planner eval (evals/planner_eval.py) false "done" was the most common failure.
+- The prompt asks for done only after the screen shows every part finished, and for press #N (not click #N) on listed elements. Planner eval: Groq gpt-oss-120b 93.9% → 95.6%, Gemini 3.5 Flash-Lite 77% → 82.5%.
+- Groq's Llama 4 models are gone: the Groq default is now openai/gpt-oss-120b (qwen/qwen3.8-27b listed). A saved gemini-2.5-flash (refused for new users) moves to the Gemini default; OpenRouter's free list now has Gemma 4 and Nemotron VL.
 - Voice: when on-device recognition hears speech but returns no words (macOS can report it ready while its model isn't), Kestrel replays the audio to Apple's server recognizer and uses it from then on, for push-to-talk and hands-free.
 
 ## 2.3.1
