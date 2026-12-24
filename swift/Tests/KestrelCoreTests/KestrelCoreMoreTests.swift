@@ -607,7 +607,8 @@ final class VerifyBeforeDoneTests: XCTestCase {
         XCTAssertEqual(outcome, .done("played the song"))
         XCTAssertEqual(model.calls, 2)
         XCTAssertEqual(desk.performed.count, 2)
-        XCTAssertTrue((model.seen[1].last?.text ?? "").contains("Check this screen"), model.seen[1].last?.text ?? "")
+        let second = model.seen.count > 1 ? (model.seen[1].last?.text ?? "") : ""
+        XCTAssertTrue(second.contains("Check this screen"), second)
     }
 
     func testDoneWithoutActionsFinishesAtOnce() async {

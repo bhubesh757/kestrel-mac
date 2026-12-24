@@ -462,6 +462,13 @@ public final class Agent: @unchecked Sendable {
             state.notes.append(text)
             return .next
         case .done(let summary):
+            // "done" written right after actions claims a result nobody has seen yet (the app may not have
+            // opened, the song may not play). End the step instead, so the model checks the new screen first.
+            if state.actions > 0 {
+                state.feedback.append("You wrote done right after acting, before seeing the result. Check this screen: "
+                    + "if every part of the task is really finished, write done again; otherwise continue.")
+                return .endTurn
+            }
             return .finish(.done(summary))
         case .ask(let question):
             return .finish(.asked(question))

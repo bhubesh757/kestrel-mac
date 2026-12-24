@@ -45,9 +45,10 @@ public enum LLMProvider: String, CaseIterable, Sendable {
         case .gemini: return [GeminiAPI.defaultModel, "gemini-3.5-flash-lite", "gemini-2.5-flash"]
         case .anthropic: return ["claude-sonnet-5-6", "claude-haiku-5-5", "claude-opus-5-6"]
         case .openai: return ["gpt-5.1", "gpt-4.1-mini"]
-        case .groq: return ["meta-llama/llama-4-scout-17b-16e-instruct", "meta-llama/llama-4-maverick-17b-128e-instruct",
-                            "openai/gpt-oss-120b", "openai/gpt-oss-20b"]
-        case .openrouter: return ["qwen/qwen2.5-vl-72b-instruct:free", "meta-llama/llama-4-maverick:free", "google/gemma-3-27b-it:free"]
+        // Groq removed the Llama 4 models (404 as of 2026-12-24); these answer and are text-only.
+        case .groq: return ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"]
+        // Free models that take images, as OpenRouter listed them on 2026-12-24.
+        case .openrouter: return ["google/gemma-4-31b-it:free", "nvidia/nemotron-3.5-super-vl:free", "google/gemma-4-26b-a4b-it:free"]
         case .githubModels: return ["openai/gpt-4.1-mini", "openai/gpt-4.1", "openai/gpt-4o"]
         case .sambanova: return ["Llama-4-Maverick-17B-128E-Instruct"]
         case .mistral: return ["mistral-small-latest", "pixtral-12b-2409", "pixtral-large-latest"]
@@ -124,6 +125,12 @@ public enum LLMProvider: String, CaseIterable, Sendable {
         "meta/llama-4-maverick-17b-128e-instruct": "nvidia/nemotron-3.5-lightning-30b-a3b",
         "meta/llama-4-scout-17b-16e-instruct": "nvidia/nemotron-3.5-lightning-30b-a3b",
         "gemini-2.5-flash-lite": "gemini-3.5-flash-lite",
+        "gemini-2.5-flash": GeminiAPI.defaultModel,
+        "meta-llama/llama-4-scout-17b-16e-instruct": "openai/gpt-oss-120b",
+        "meta-llama/llama-4-maverick-17b-128e-instruct": "openai/gpt-oss-120b",
+        "meta-llama/llama-4-maverick:free": "google/gemma-4-31b-it:free",
+        "google/gemma-3-27b-it:free": "google/gemma-4-31b-it:free",
+        "qwen/qwen2.5-vl-72b-instruct:free": "google/gemma-4-31b-it:free",
     ]
 
     /// `model`, or its replacement if the service has retired it.
@@ -140,7 +147,7 @@ public enum LLMProvider: String, CaseIterable, Sendable {
     }
 
     /// Fragments of model ids known to take text only; screenshots are left out of their requests.
-    public static let textOnlyModelMarkers = ["gpt-oss", "deepseek-r1", "qwen3-32b", "llama-3.3-70b", "kimi-k2",
+    public static let textOnlyModelMarkers = ["gpt-oss", "deepseek-r1", "qwen3-32b", "qwen3.8", "llama-3.3-70b", "kimi-k2",
                                               "llama-3.1-8b", "compound"]
 
     /// False for models known to reject image input. Unknown models are assumed to accept images.

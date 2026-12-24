@@ -183,7 +183,9 @@ final class TextOnlyModelTests: XCTestCase {
         XCTAssertTrue(LLMProvider.acceptsImages(model: "meta-llama/llama-4-scout-17b-16e-instruct"))
         XCTAssertTrue(LLMProvider.acceptsImages(model: "gemini-2.5-flash"))
         XCTAssertTrue(LLMProvider.groq.suggestedModels.contains("openai/gpt-oss-120b"))
-        XCTAssertEqual(LLMProvider.groq.defaultModel, "meta-llama/llama-4-scout-17b-16e-instruct")
+        XCTAssertEqual(LLMProvider.groq.defaultModel, "openai/gpt-oss-120b")
+        XCTAssertEqual(LLMProvider.replacingRetired("meta-llama/llama-4-scout-17b-16e-instruct"), "openai/gpt-oss-120b")
+        XCTAssertEqual(LLMProvider.replacingRetired("gemini-2.5-flash"), GeminiAPI.defaultModel)
     }
 
     func testTextOnlyRequestDropsImages() throws {
