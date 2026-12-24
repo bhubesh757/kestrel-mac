@@ -591,3 +591,30 @@ final class HarnessTests: XCTestCase {
         XCTAssertEqual(ActionText.describe(.say(String(repeating: "x", count: 100)), finder), String(repeating: "x", count: 80) + "…")
     }
 }
+
+/// A task is only complete once the model has seen the result of its last actions.
+final class VerifyBeforeDoneTests: XCTestCase {
+    func config() -> AgentConfig {
+        AgentConfig(maxTurns: 5, maxActionsPerTurn: 6, settleMilliseconds: 0, historyTurns: 3, retryDelayMilliseconds: 0)
+    }
+
+    func testDoneRightAfterActionsWaitsForTheNextScreen() async {
+        let model = ScriptedModel([.reply("click 1 1\npress return\ndone \"played the song\"\n"),
+                                   .reply("done \"played the song\"")])
+        let desk = ScriptedDesktop()
+        let outcome = await Agent(model: model, desktop: desk, confirmer: FakeConfirmer(true), config: config())
+            .run(task: "play a song")
+        XCTAssertEqual(outcome, .done("played the song"))
+        XCTAssertEqual(model.calls, 2)
+        XCTAssertEqual(desk.performed.count, 2)
+        XCTAssertTrue((model.seen[1].last?.text ?? "").contains("Check this screen"), model.seen[1].last?.text ?? "")
+    }
+
+    func testDoneWithoutActionsFinishesAtOnce() async {
+        let model = ScriptedModel([.reply("say \"Hi\"\ndone \"greeted\"")])
+        let outcome = await Agent(model: model, desktop: ScriptedDesktop(), confirmer: FakeConfirmer(true), config: config())
+            .run(task: "hi")
+        XCTAssertEqual(outcome, .done("greeted"))
+        XCTAssertEqual(model.calls, 1)
+    }
+}
