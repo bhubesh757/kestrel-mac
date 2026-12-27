@@ -10,6 +10,9 @@ struct GeminiClient: PlannerModel {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
+                    var model = self.model
+                    var swapped = false
+                    retired: while true {
                     var req = URLRequest(url: try GeminiAPI.streamURL(model: model))
                     req.httpMethod = "POST"
                     req.timeoutInterval = 90
@@ -26,6 +29,12 @@ struct GeminiClient: PlannerModel {
                             if body.count > 64_000 { break }
                         }
                         let msg = GeminiAPI.errorMessage(from: body) ?? String(decoding: body.prefix(300), as: UTF8.self)
+                        // Google retires models and names the successor: use it instead of failing.
+                        if status == 404, !swapped, let next = GeminiAPI.replacementModel(from: msg), next != model {
+                            model = next
+                            swapped = true
+                            continue retired
+                        }
                         throw GeminiError.http(status, GeminiAPI.redact(msg, key: apiKey))
                     }
                     for try await line in bytes.lines {
@@ -33,6 +42,8 @@ struct GeminiClient: PlannerModel {
                         for text in try GeminiAPI.texts(fromSSELine: line) {
                             continuation.yield(text)
                         }
+                    }
+                    break retired
                     }
                     continuation.finish()
                 } catch {

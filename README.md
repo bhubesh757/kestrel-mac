@@ -1,6 +1,6 @@
 # Kestrel: a voice and chat agent for your Mac
 
-Tell Kestrel what you want, by voice or typed chat, and it does it on your Mac with your own AI key: Gemini, Claude, OpenAI, or a local model (Ollama, LM Studio). Usage guide: https://bhubesh757.github.io/kestrel-mac/usage.html
+Tell Kestrel what you want, by voice or typed chat, and it does it on your Mac with your own AI key: Gemini, Claude, OpenAI, free-tier services (Groq, OpenRouter, GitHub Models, Mistral and more), or a local model (Ollama, LM Studio). Usage guide: https://bhubesh757.github.io/kestrel-mac/usage.html
 Each step it takes a screenshot, Gemini answers with short command lines (`click 512 300`, `type "milk"`, `press cmd+l`, `open "Safari"`), and every line passes a safety gate before it runs.
 
 | Edition | Folder | What you get | Tests |

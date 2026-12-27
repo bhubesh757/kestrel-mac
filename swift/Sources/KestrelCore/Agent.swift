@@ -4,13 +4,96 @@ import Foundation
 // build the context, stream the model, and run each complete line through
 // parse -> safety gate -> (user OK) -> executor while the model keeps writing.
 // After the stream, let the screen settle and start the next turn.
+//
+// Accessibility first, "look only when needed": every step reads the frontmost app, window title,
+// URL, selected text, visible windows, focused element and element list, but the screen is captured
+// only when the model writes `look`, when the list is sparse right after an action, or after actions
+// keep failing. Step 1 never captures, and questions never do, so macOS shows no screen-recording
+// indicator right after the user sends a task.
 
 /// The Mac side: screenshots, accessibility facts and input. Implemented by the app.
 public protocol Desktop: AnyObject, Sendable {
-    func snapshot() async throws -> Snapshot
+    /// Read the screen. With `includeImage` false only accessibility facts are read: no screen capture
+    /// happens (no recording indicator) and the snapshot's `jpeg` is empty.
+    func snapshot(includeImage: Bool) async throws -> Snapshot
     /// What the action lands on, read just before it runs.
     func gateContext(for command: Command, in snapshot: Snapshot) async -> GateContext
     func perform(_ command: Command, in snapshot: Snapshot) async throws
+}
+
+extension Desktop {
+    /// A full look: accessibility facts plus a screenshot.
+    public func snapshot() async throws -> Snapshot {
+        try await snapshot(includeImage: true)
+    }
+}
+
+/// When the agent attaches a screenshot to a step.
+public enum LookMode: String, Sendable, CaseIterable, Equatable {
+    /// Never capture the screen: accessibility only, `look` is refused.
+    case never
+    /// Accessibility first: only on `look`, a sparse element list right after an action, or repeated failures.
+    case whenNeeded
+    /// Every step.
+    case always
+
+    /// Label for the Settings picker.
+    public var title: String {
+        switch self {
+        case .never: return "Never (accessibility only)"
+        case .whenNeeded: return "Only when needed"
+        case .always: return "Every step"
+        }
+    }
+}
+
+/// Why a step carries a screenshot.
+public enum LookReason: String, Sendable, Equatable {
+    /// The model wrote `look`.
+    case asked
+    /// Actions failed twice in a row.
+    case actionFailed
+    /// The element list was sparse right after an action.
+    case sparseElements
+}
+
+/// Model errors that must not be retried.
+public enum ModelErrors {
+    /// Only dropped connections and server-side (5xx) errors are worth one retry.
+    /// A rejected key, a retired model or a bad request fails the same way again.
+    public static func isRetryable(_ error: Error) -> Bool {
+        if error is FallbackError { return false }
+        if let e = error as? ProviderError {
+            switch e {
+            case .http(_, let code, _): return code >= 500 || code == 408
+            default: return false
+            }
+        }
+        if let e = error as? GeminiError {
+            if case .http(let code, _) = e { return code >= 500 || code == 408 }
+            return false
+        }
+        return true
+    }
+
+    static let quotaWords = ["http 429", "quota", "rate limit", "rate-limit", "ratelimit", "resource_exhausted",
+                             "too many requests"]
+
+    /// A friendly message when the error is a quota or rate-limit refusal (HTTP 429), else nil.
+    /// Retrying such an error only spends more quota.
+    public static func quotaMessage(_ error: Error) -> String? {
+        var who = "The model"
+        var code: Int?
+        var msg = error.localizedDescription
+        if let e = error as? ProviderError, case .http(let w, let c, let m) = e {
+            who = w; code = c; msg = m
+        } else if let e = error as? GeminiError, case .http(let c, let m) = e {
+            who = "Gemini"; code = c; msg = m
+        }
+        let lower = error.localizedDescription.lowercased()
+        guard code == 429 || quotaWords.contains(where: { lower.contains($0) }) else { return nil }
+        return "\(who) quota or rate limit reached: \(Prompt.plain(msg, limit: 300))"
+    }
 }
 
 public protocol PlannerModel: Sendable {
@@ -26,9 +109,13 @@ public enum AgentEvent: Sendable, Equatable {
     case status(String)
     case action(String)
     case say(String)
+    /// The words of a reply line still arriving; replaced by `.say` or the run's outcome when it completes.
+    case typing(String)
     case notice(String)
     /// The model asked to remember a lasting fact about the user.
     case remember(String)
+    /// A new step began; `screenshot` is the JPEG the model is about to see (empty on accessibility-only steps).
+    case step(Int, screenshot: Data)
 }
 
 public protocol AgentObserver: Sendable {
@@ -78,11 +165,17 @@ public struct AgentConfig: Sendable {
     /// The user's own standing instructions and remembered facts (user-owned data, see Prompt.userPreferences).
     public var customInstructions: String
     public var memory: [String]
+    /// When a step carries a screenshot.
+    public var lookMode: LookMode
+    /// Fewer accessibility elements than this (web content, canvas apps) means the step needs a screenshot.
+    public var sparseElementThreshold: Int
 
     public init(maxTurns: Int = 25, maxActionsPerTurn: Int = 8, settleMilliseconds: Int = 700,
                 historyTurns: Int = 3, languageHint: String? = nil, retryDelayMilliseconds: Int = 1000,
                 installedApps: [String] = [], mode: AgentMode = .act, customInstructions: String = "",
-                memory: [String] = []) {
+                memory: [String] = [], lookMode: LookMode = .whenNeeded, sparseElementThreshold: Int = 5) {
+        self.lookMode = lookMode
+        self.sparseElementThreshold = max(0, sparseElementThreshold)
         self.installedApps = installedApps
         self.mode = mode
         self.customInstructions = customInstructions
@@ -105,6 +198,7 @@ public final class Agent: @unchecked Sendable {
     private let config: AgentConfig
     private let lock = NSLock()
     private var stopFlag = false
+    private var pauseFlag = false
 
     public init(model: PlannerModel, desktop: Desktop, confirmer: Confirmer, observer: AgentObserver? = nil,
                 gate: SafetyGate = SafetyGate(), config: AgentConfig = AgentConfig()) {
@@ -121,9 +215,33 @@ public final class Agent: @unchecked Sendable {
         setStopFlag(true)
     }
 
+    /// Hold the task before its next action or step. The screen may change meanwhile,
+    /// so after `resume()` the agent takes a fresh look instead of running the rest of the old step.
+    public func pause() {
+        lock.lock(); pauseFlag = true; lock.unlock()
+    }
+
+    public func resume() {
+        lock.lock(); pauseFlag = false; lock.unlock()
+    }
+
+    public var isPaused: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return pauseFlag
+    }
+
     // NSLock.lock() is unavailable from async contexts, so the lock is only taken in these sync helpers.
     private func setStopFlag(_ value: Bool) {
         lock.lock(); stopFlag = value; lock.unlock()
+    }
+
+    /// Waits while paused. True when it had to wait.
+    private func waitWhilePaused() async -> Bool {
+        guard isPaused else { return false }
+        while isPaused && !stopRequested {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        return true
     }
 
     private var stopRequested: Bool {
@@ -137,6 +255,10 @@ public final class Agent: @unchecked Sendable {
         var notes: [String]
         var actions = 0
         var commands = 0
+        /// Set when the next step needs a screenshot.
+        var look: LookReason?
+        /// Actions that failed this step.
+        var failures = 0
     }
 
     private enum LineResult {
@@ -147,31 +269,42 @@ public final class Agent: @unchecked Sendable {
 
     public func run(task: String, conversation: [String] = []) async -> AgentOutcome {
         setStopFlag(false)
+        resume()
         let system = Prompt.system(languageHint: config.languageHint, installedApps: config.installedApps,
                                    mode: config.mode, customInstructions: config.customInstructions,
-                                   memory: config.memory)
+                                   memory: config.memory, lookMode: config.lookMode)
         var history: [ChatTurn] = []
         var confirmed: [String] = []
         var notes: [String] = []
         var feedback: [String] = []
         var emptyTurns = 0
+        // Step 1 never captures: the first look is accessibility only.
+        var lookReason: LookReason?
+        var actedLastStep = false
+        var failuresInARow = 0
 
         for turn in 1...config.maxTurns {
+            _ = await waitWhilePaused()
             if stopRequested { return .stopped("Stopped.") }
-            await observer?.agent(.status("Looking at the screen · step \(turn) of \(config.maxTurns)"))
+            // All screen reading happens here, before "Thinking": the model call never captures the screen.
             let snap: Snapshot
             do {
-                snap = try await desktop.snapshot()
+                let read = try await readScreen(turn: turn, reason: lookReason, actedLastStep: actedLastStep)
+                snap = read.snapshot
+                if let note = read.feedback { feedback.append(note) }
             } catch {
                 return .failed("I couldn't read the screen: \(error.localizedDescription)")
             }
+            lookReason = nil
+            await observer?.agent(.step(turn, screenshot: snap.jpeg))
             let context = ContextBuilder.build(ContextInput(
                 task: task, turn: turn, maxTurns: config.maxTurns, snapshot: snap,
-                confirmed: confirmed, feedback: feedback, notes: notes, conversation: conversation))
+                confirmed: confirmed, feedback: feedback, notes: notes, conversation: conversation,
+                screenshotsOff: config.lookMode == .never))
 
             var turns = Array(history.suffix(config.historyTurns * 2))
             if turns.first?.role == .model { turns.removeFirst() }
-            turns.append(ChatTurn(role: .user, text: context, jpeg: snap.jpeg))
+            turns.append(ChatTurn(role: .user, text: context, jpeg: snap.hasImage ? snap.jpeg : nil))
 
             var state = TurnState(confirmed: confirmed, notes: notes)
             var reply = ""
@@ -184,10 +317,12 @@ public final class Agent: @unchecked Sendable {
                 var splitter = LineSplitter()
                 do {
                     var ended = false
+                    var shown = ""
                     for try await delta in model.stream(system: system, turns: turns) {
                         if stopRequested { return .stopped("Stopped.") }
                         reply += delta
                         for line in splitter.feed(delta) {
+                            shown = ""
                             switch await handle(line, snap, &state) {
                             case .next: continue
                             case .endTurn: ended = true
@@ -196,6 +331,12 @@ public final class Agent: @unchecked Sendable {
                             if ended { break }
                         }
                         if ended { break }
+                        // Show a reply's words as they arrive instead of when its line ends.
+                        if let partial = PartialReply.text(fromPartialLine: splitter.pending),
+                           !partial.isEmpty, partial != shown {
+                            shown = partial
+                            await observer?.agent(.typing(partial))
+                        }
                     }
                     if !ended {
                         for line in splitter.flush() {
@@ -210,8 +351,11 @@ public final class Agent: @unchecked Sendable {
                     break streamLoop
                 } catch {
                     if stopRequested || error is CancellationError { return .stopped("Stopped.") }
+                    // A quota or rate-limit refusal (HTTP 429) won't clear in a second; a retry only spends more quota.
+                    // Provider fallback, if any, already ran inside the planner.
+                    if let quota = ModelErrors.quotaMessage(error) { return .failed(quota) }
                     // Retry once, but only if nothing ran yet: a retry must not repeat actions.
-                    if attempt < 2 && state.actions == 0 && state.commands == 0 {
+                    if attempt < 2 && state.actions == 0 && state.commands == 0 && ModelErrors.isRetryable(error) {
                         reply = ""
                         // Start the retry clean so feedback from the dropped reply isn't repeated.
                         state = TurnState(confirmed: confirmed, notes: notes)
@@ -228,6 +372,18 @@ public final class Agent: @unchecked Sendable {
             confirmed = state.confirmed
             notes = state.notes
             feedback = state.feedback
+            lookReason = state.look
+            actedLastStep = state.actions > 0
+            if state.failures > 0 {
+                failuresInARow += state.failures
+            } else if state.actions > 0 {
+                failuresInARow = 0
+            }
+            if failuresInARow >= 2 {
+                // Two failed actions: the element list isn't enough, so take one look and start counting again.
+                lookReason = lookReason ?? .actionFailed
+                failuresInARow = 0
+            }
             history.append(ChatTurn(role: .user, text: context))
             history.append(ChatTurn(role: .model, text: reply.isEmpty ? "(no reply)" : reply))
 
@@ -246,8 +402,46 @@ public final class Agent: @unchecked Sendable {
         return .outOfSteps(config.maxTurns)
     }
 
+    /// Reads the screen for one step: accessibility facts always, a screenshot only when needed.
+    /// A failed capture (say, no Screen Recording permission) falls back to the accessibility read with feedback.
+    private func readScreen(turn: Int, reason: LookReason?, actedLastStep: Bool) async throws
+        -> (snapshot: Snapshot, feedback: String?) {
+        let step = "step \(turn) of \(config.maxTurns)"
+        switch config.lookMode {
+        case .never:
+            await observer?.agent(.status("Reading the window · \(step)"))
+            return (try await desktop.snapshot(includeImage: false), nil)
+        case .always:
+            return try await capture(step: step, fallback: nil)
+        case .whenNeeded:
+            if reason != nil { return try await capture(step: step, fallback: nil) }
+            await observer?.agent(.status("Reading the window · \(step)"))
+            let text = try await desktop.snapshot(includeImage: false)
+            // A sparse list (web content, canvas apps) only matters when the task is acting on the screen.
+            guard actedLastStep, text.elements.count < config.sparseElementThreshold else { return (text, nil) }
+            return try await capture(step: step, fallback: text)
+        }
+    }
+
+    private func capture(step: String, fallback: Snapshot?) async throws -> (snapshot: Snapshot, feedback: String?) {
+        await observer?.agent(.status("Looking at the screen · \(step)"))
+        do {
+            return (try await desktop.snapshot(includeImage: true), nil)
+        } catch {
+            if stopRequested { throw error }
+            let text: Snapshot
+            if let fallback { text = fallback } else { text = try await desktop.snapshot(includeImage: false) }
+            return (text, "No screenshot (\(error.localizedDescription)); use the element list.")
+        }
+    }
+
     private func handle(_ line: String, _ snap: Snapshot, _ state: inout TurnState) async -> LineResult {
         if stopRequested { return .finish(.stopped("Stopped.")) }
+        if await waitWhilePaused() {
+            if stopRequested { return .finish(.stopped("Stopped.")) }
+            state.feedback.append("The user paused you and may have changed the screen. Read the new element list before acting.")
+            return .endTurn
+        }
         let command: Command
         switch CommandParser.parse(line) {
         case .skip:
@@ -268,6 +462,13 @@ public final class Agent: @unchecked Sendable {
             state.notes.append(text)
             return .next
         case .done(let summary):
+            // "done" written right after actions claims a result nobody has seen yet (the app may not have
+            // opened, the song may not play). End the step instead, so the model checks the new screen first.
+            if state.actions > 0 {
+                state.feedback.append("You wrote done right after acting, before seeing the result. Check this screen: "
+                    + "if every part of the task is really finished, write done again; otherwise continue.")
+                return .endTurn
+            }
             return .finish(.done(summary))
         case .ask(let question):
             return .finish(.asked(question))
@@ -277,6 +478,13 @@ public final class Agent: @unchecked Sendable {
         case .remember(let fact):
             await observer?.agent(.remember(fact))
             return .next
+        case .look:
+            if config.lookMode == .never {
+                state.feedback.append("Screenshots are off; use the element list.")
+                return .next
+            }
+            state.look = .asked
+            return .endTurn
         case .point, .box, .arrow, .clear:
             // Guidance is drawn on the overlay and never touches the Mac, so it skips the gate and the action budget.
             do {
@@ -291,7 +499,7 @@ public final class Agent: @unchecked Sendable {
         }
 
         if state.actions >= config.maxActionsPerTurn {
-            state.feedback.append("Only \(config.maxActionsPerTurn) actions run per step; check the new screenshot.")
+            state.feedback.append("Only \(config.maxActionsPerTurn) actions run per step; check the result first.")
             return .endTurn
         }
         if let id = command.elementID, snap.element(id) == nil {
@@ -320,12 +528,16 @@ public final class Agent: @unchecked Sendable {
             try await desktop.perform(command, in: snap)
         } catch {
             state.feedback.append("\(command.line) failed: \(error.localizedDescription)")
+            state.failures += 1
             return .endTurn
         }
         state.actions += 1
         state.confirmed.append(command.line)
         await observer?.agent(.action(ActionText.describe(command, ctx)))
-        if case .open = command { return .endTurn }
+        if case .open = command {
+            // The next step reads the newly opened app through accessibility (no screenshot).
+            return .endTurn
+        }
         return .next
     }
 }
@@ -356,6 +568,7 @@ public enum ActionText {
         case .arrow(_, _, _, _, let l): return l.isEmpty ? "Draw an arrow" : "Arrow: \(clip(l))"
         case .clear: return "Clear drawings"
         case .remember(let t): return "Remember: \(clip(t))"
+        case .look: return "Take a fresh look at the screen"
         }
     }
 

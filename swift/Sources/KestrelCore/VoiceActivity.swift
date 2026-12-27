@@ -110,18 +110,55 @@ public enum VoiceCommandWords {
         let cleaned = String(String.UnicodeScalarView(s.lowercased().unicodeScalars.map {
             allowed.contains($0) ? $0 : " "
         }))
-        return cleaned.split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "\n" }).joined(separator: " ")
+        return cleaned.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
     }
 
     /// True when the whole utterance is a stop command ("stop", "never mind", "Kestrel, stop!").
     public static func isStop(_ transcript: String) -> Bool {
+        stopPhrases.contains(withoutName(transcript))
+    }
+
+    private static let closePhrases: Set<String> = [
+        "close", "close voice", "close listening", "close the mic", "close mic",
+        "goodbye", "good bye", "bye", "bye bye", "thats all", "that s all", "that is all",
+        "thank you thats all", "thank you that s all", "thanks thats all", "thanks that s all",
+        "stop listening", "im done", "i m done", "i am done", "we re done", "were done",
+        "go to sleep", "end conversation", "close conversation",
+        "ok close", "okay close", "close please", "stop listening please", "bye for now",
+        "thats all for now", "that s all for now", "that is all for now", "ok thats all", "okay thats all",
+        "ok that s all", "okay that s all",
+    ]
+
+    /// Drops "hey kestrel"/"kestrel" in front and "kestrel" at the end.
+    static func withoutName(_ transcript: String) -> String {
         var t = normalize(transcript)
-        for prefix in ["hey kestrel ", "kestrel "] where t.hasPrefix(prefix) {
+        for prefix in ["hey kestrel ", "ok kestrel ", "okay kestrel ", "kestrel "] where t.hasPrefix(prefix) {
             t = String(t.dropFirst(prefix.count))
             break
         }
         if t.hasSuffix(" kestrel") { t = String(t.dropLast(" kestrel".count)) }
-        return stopPhrases.contains(t)
+        return t
+    }
+
+    /// True when the whole utterance ends the voice conversation ("close", "goodbye",
+    /// "that's all", "Kestrel, close"). "close Chrome" is a task, not this.
+    public static func isClose(_ transcript: String) -> Bool {
+        let t = normalize(transcript)
+        if t == "close kestrel" || t == "bye kestrel" || t == "goodbye kestrel" { return true }
+        return closePhrases.contains(withoutName(transcript))
+    }
+
+    private static let explicitClosePhrases: Set<String> = [
+        "close", "close voice", "close listening", "close the mic", "close mic", "close conversation",
+        "goodbye", "good bye", "bye", "bye bye", "stop listening", "end conversation",
+    ]
+
+    /// The unmistakable subset of `isClose`, used while Kestrel waits for an answer
+    /// (where "I'm done" or "that's all" is more likely the answer itself).
+    public static func isExplicitClose(_ transcript: String) -> Bool {
+        let t = normalize(transcript)
+        if t == "close kestrel" || t == "bye kestrel" || t == "goodbye kestrel" { return true }
+        return explicitClosePhrases.contains(withoutName(transcript))
     }
 
     /// If the utterance starts with the wake word (optionally after "hey"/"ok"), returns what
@@ -129,10 +166,13 @@ public enum VoiceCommandWords {
     public static func stripWakeWord(_ s: String, wakeWord: String) -> String? {
         let wake = wakeWord.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !wake.isEmpty else { return nil }
-        var text = s.trimmingCharacters(in: .whitespacesAndNewlines)
-        for greeting in ["hey ", "ok ", "okay ", "hi "] {
-            if let r = text.range(of: greeting, options: [.anchored, .caseInsensitive]) {
-                text = String(text[r.upperBound...])
+        let junk = CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters)
+        var text = s.trimmingCharacters(in: junk)
+        for greeting in ["hey", "okay", "ok", "hi"] {
+            // "Hey Kestrel", "Hey, Kestrel", "Hey  Kestrel" — but not "Heyday".
+            if let r = text.range(of: greeting, options: [.anchored, .caseInsensitive]),
+               let next = text[r.upperBound...].first, !next.isLetter, !next.isNumber {
+                text = String(text[r.upperBound...]).trimmingCharacters(in: junk)
                 break
             }
         }
@@ -140,7 +180,6 @@ public enum VoiceCommandWords {
         let rest = text[r.upperBound...]
         // The wake word must end at a word boundary ("Kestrels" is not "Kestrel").
         if let first = rest.first, first.isLetter || first.isNumber { return nil }
-        let junk = CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters)
         return String(rest).trimmingCharacters(in: junk)
     }
 }

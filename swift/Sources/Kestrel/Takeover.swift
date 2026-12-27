@@ -83,6 +83,13 @@ final class TakeoverMonitor: @unchecked Sendable {
         return true
     }
 
+    /// Watch again after a takeover was reported (the user resumed the task).
+    func rearm() {
+        moved = 0
+        lastMove = .distantPast
+        fired = false
+    }
+
     func stop() {
         if let src = source { CFRunLoopRemoveSource(CFRunLoopGetMain(), src, .commonModes) }
         if let port = tap {

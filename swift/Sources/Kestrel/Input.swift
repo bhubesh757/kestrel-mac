@@ -21,6 +21,8 @@ final class InputController: @unchecked Sendable {
     private func cg(_ p: Point) -> CGPoint { CGPoint(x: p.x, y: p.y) }
 
     func move(to p: Point) async {
+        let point = cg(p)
+        if await MainActor.run(body: { HUDPassThrough.clear(point) }) { await pause(40) }
         post(CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: cg(p), mouseButton: .left))
         await pause(40)
     }
@@ -47,6 +49,8 @@ final class InputController: @unchecked Sendable {
     }
 
     func drag(from a: Point, to b: Point) async {
+        let end = cg(b)
+        _ = await MainActor.run(body: { HUDPassThrough.clear(end) })
         await move(to: a)
         post(CGEvent(mouseEventSource: source, mouseType: .leftMouseDown, mouseCursorPosition: cg(a), mouseButton: .left))
         await pause(80)

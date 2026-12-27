@@ -77,11 +77,13 @@ public enum Command: Equatable, Sendable {
     case clear
     /// A fact the user's memory keeps across tasks.
     case remember(String)
+    /// Ask for a fresh screenshot on the next step (the accessibility list wasn't enough).
+    case look
 
     /// Commands that act on the Mac (and so pass the safety gate).
     public var isAction: Bool {
         switch self {
-        case .say, .ask, .note, .done, .wait, .point, .box, .arrow, .clear, .remember: return false
+        case .say, .ask, .note, .done, .wait, .point, .box, .arrow, .clear, .remember, .look: return false
         default: return true
         }
     }
@@ -139,6 +141,7 @@ public enum Command: Equatable, Sendable {
         case .arrow(let a, let b, let c, let d, let l): return "arrow \(a) \(b) \(c) \(d)" + Self.labelSuffix(l)
         case .clear: return "clear"
         case .remember(let t): return "remember \(Quote.encode(t))"
+        case .look: return "look"
         }
     }
 
@@ -276,6 +279,9 @@ public enum CommandParser {
         case "clear":
             guard args.isEmpty else { return .invalid("clear takes no arguments") }
             return .command(.clear)
+        case "look":
+            guard args.isEmpty else { return .invalid("look takes no arguments") }
+            return .command(.look)
         case "remember":
             guard args.count == 1, case .quoted(let t) = args[0] else { return .invalid("remember needs \"text\"") }
             let trimmed = t.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -17,6 +17,41 @@ final class ProvidersTests: XCTestCase {
         XCTAssertEqual(LLMProvider.anthropic.defaultModel, "claude-sonnet-5-6")
         XCTAssertFalse(LLMProvider.openaiCompatible.needsKey)
         XCTAssertTrue(LLMProvider.openai.needsKey)
+        XCTAssertEqual(LLMProvider.openaiCompatible.defaultModel, "qwen2.5vl:3b")
+    }
+
+    func testFreeTierProviders() throws {
+        for p in LLMProvider.allCases {
+            XCTAssertFalse(p.suggestedModels.isEmpty, p.rawValue)
+            XCTAssertEqual(p.defaultModel, p.suggestedModels[0])
+            XCTAssertEqual(p.usesChatCompletions, p != .gemini && p != .anthropic, p.rawValue)
+            if p != .openaiCompatible {
+                XCTAssertTrue(p.needsKey, p.rawValue)
+                XCTAssertNotNil(p.keyPage, p.rawValue)
+                XCTAssertTrue(p.defaultBaseURL.hasPrefix("https://"), p.rawValue)
+            }
+        }
+        XCTAssertEqual(Set(LLMProvider.allCases.map(\.displayName)).count, LLMProvider.allCases.count)
+        XCTAssertEqual(try ProviderSupport.endpoint(base: "", path: "chat/completions", provider: .groq).absoluteString,
+                       "https://api.groq.com/openai/v1/chat/completions")
+        XCTAssertEqual(try ProviderSupport.endpoint(base: "", path: "chat/completions", provider: .githubModels).absoluteString,
+                       "https://models.github.ai/inference/chat/completions")
+        XCTAssertTrue(LLMProvider.cloudflare.editableBaseURL)
+        XCTAssertFalse(LLMProvider.groq.editableBaseURL)
+        XCTAssertThrowsError(try ProviderSupport.endpoint(base: "", path: "chat/completions", provider: .cloudflare)) { e in
+            XCTAssertEqual(e as? ProviderError, .accountIDMissing)
+        }
+        XCTAssertEqual(try ProviderSupport.endpoint(base: "https://api.cloudflare.com/client/v4/accounts/abc123/ai/v1",
+                                                    path: "chat/completions", provider: .cloudflare).absoluteString,
+                       "https://api.cloudflare.com/client/v4/accounts/abc123/ai/v1/chat/completions")
+    }
+
+    func testOpenAIModelList() {
+        let wrapped = Data(#"{"object":"list","data":[{"id":"b"},{"id":"a"},{"id":"a"}]}"#.utf8)
+        XCTAssertEqual(OpenAIChatAPI.modelIDs(fromListResponse: wrapped), ["a", "b"])
+        let bare = Data(#"[{"id":"openai/gpt-4.1"}]"#.utf8)
+        XCTAssertEqual(OpenAIChatAPI.modelIDs(fromListResponse: bare), ["openai/gpt-4.1"])
+        XCTAssertEqual(OpenAIChatAPI.modelIDs(fromListResponse: Data("nope".utf8)), [])
     }
 
     func testAnthropicBody() throws {

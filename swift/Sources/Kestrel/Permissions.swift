@@ -4,7 +4,8 @@ import AVFoundation
 import CoreGraphics
 import Speech
 
-/// The four macOS permissions Kestrel uses, with first-run prompts.
+/// The four macOS permissions Kestrel uses, with first-run prompts. Checks only preflight
+/// (AXIsProcessTrusted, CGPreflightScreenCaptureAccess): nothing here captures the screen or shows an indicator.
 @MainActor
 final class Permissions: ObservableObject {
     enum Kind: String, CaseIterable, Identifiable {
@@ -17,7 +18,7 @@ final class Permissions: ObservableObject {
         var why: String {
             switch self {
             case .accessibility: return "Click, type and read buttons in other apps."
-            case .screen: return "See the screen so the model knows what to do."
+            case .screen: return "Optional: a screenshot when the element list isn't enough."
             case .microphone: return "Hear you while you hold ⌃⌥Space."
             case .speech: return "Turn your voice into text on this Mac."
             }
@@ -34,7 +35,9 @@ final class Permissions: ObservableObject {
             return URL(string: "x-apple.systempreferences:com.apple.preference.security?\(anchor)")
         }
 
-        var required: Bool { self == .accessibility || self == .screen }
+        /// Screen Recording is optional: Kestrel reads the screen through Accessibility and captures only on
+        /// demand, falling back to the element list when it can't.
+        var required: Bool { self == .accessibility }
     }
 
     @Published private(set) var granted: [Kind: Bool] = [:]

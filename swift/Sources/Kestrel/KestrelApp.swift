@@ -8,21 +8,38 @@ struct KestrelApp: App {
 
     var body: some Scene {
         Window("Kestrel", id: "main") {
-            ChatView(speech: state.speech, permissions: state.permissions)
+            MainView()
                 .environmentObject(state)
-                .frame(minWidth: 380, minHeight: 480)
+                .frame(minWidth: 640, minHeight: 480)
         }
-        .defaultSize(width: 440, height: 640)
+        .defaultSize(width: 960, height: 700)
+        .windowToolbarStyle(.unified(showsTitle: true))
+        .commands {
+            CommandGroup(replacing: .newItem) {
+                Button("New Chat") { state.newChat() }
+                    .keyboardShortcut("n")
+                    .disabled(state.isRunning)
+            }
+            CommandMenu("Task") {
+                Button(state.isPaused ? "Resume" : "Pause") { state.togglePause() }
+                    .keyboardShortcut("p", modifiers: [.command, .shift])
+                    .disabled(!state.isRunning)
+                Button("Stop") { state.stop() }
+                    .keyboardShortcut(".", modifiers: .command)
+                    .disabled(!state.isRunning)
+            }
+        }
 
         Settings {
             SettingsView().environmentObject(state)
         }
 
         MenuBarExtra {
-            MenuContent().environmentObject(state)
+            MenuBarPopover(speech: state.speech).environmentObject(state)
         } label: {
-            Image(systemName: state.isRunning ? "stop.circle.fill" : "bird")
+            Image(systemName: state.isRunning ? (state.isPaused ? "pause.circle.fill" : "bird.fill") : "bird")
         }
+        .menuBarExtraStyle(.window)
     }
 }
 

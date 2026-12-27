@@ -208,7 +208,7 @@ final class FakeModel: PlannerModel, @unchecked Sendable {
 final class FakeDesktop: Desktop, @unchecked Sendable {
     var performed: [Command] = []
     var target: ElementInfo?
-    func snapshot() async throws -> Snapshot {
+    func snapshot(includeImage: Bool) async throws -> Snapshot {
         Snapshot(id: 1, jpeg: Data(), imageWidth: 100, imageHeight: 100, display: ScreenRect(x: 0, y: 0, width: 100, height: 100),
                  appName: "Mail", elements: [ElementInfo(id: 7, role: "AXButton", name: "Send", centerX: 1, centerY: 1)])
     }
@@ -229,13 +229,14 @@ final class AgentLoopTests: XCTestCase {
     func config() -> AgentConfig { AgentConfig(maxTurns: 5, maxActionsPerTurn: 3, settleMilliseconds: 0) }
 
     func testRunsLinesThenDone() async {
-        let model = FakeModel(["open \"Notes\"\n", "type \"milk\"\nsay \"Added\"\ndone \"Added milk\""])
+        // done right after typing waits for the next screen, where the model confirms it.
+        let model = FakeModel(["open \"Notes\"\n", "type \"milk\"\nsay \"Added\"\ndone \"Added milk\"", "done \"Added milk\""])
         let desk = FakeDesktop()
         let outcome = await Agent(model: model, desktop: desk, confirmer: FakeConfirmer(true), config: config())
             .run(task: "add milk to notes")
         XCTAssertEqual(outcome, .done("Added milk"))
         XCTAssertEqual(desk.performed, [.open("Notes"), .type("milk")])
-        XCTAssertEqual(model.calls, 2) // open ends the step
+        XCTAssertEqual(model.calls, 3) // open ends the step; done after type is checked on the next one
     }
 
     func testDeclinedConfirmationStops() async {
@@ -249,7 +250,7 @@ final class AgentLoopTests: XCTestCase {
     }
 
     func testApprovedConfirmationRuns() async {
-        let model = FakeModel(["press #7\ndone \"sent\""])
+        let model = FakeModel(["press #7\ndone \"sent\"", "done \"sent\""])
         let desk = FakeDesktop()
         let outcome = await Agent(model: model, desktop: desk, confirmer: FakeConfirmer(true), config: config()).run(task: "send it")
         XCTAssertEqual(outcome, .done("sent"))

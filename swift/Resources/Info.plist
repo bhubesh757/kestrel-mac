@@ -2,24 +2,40 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<key>CFBundleName</key><string>Kestrel</string>
-	<key>CFBundleDisplayName</key><string>Kestrel</string>
-	<key>CFBundleIdentifier</key><string>app.kestrel.mac</string>
-	<key>CFBundleExecutable</key><string>Kestrel</string>
-	<key>CFBundlePackageType</key><string>APPL</string>
-	<key>CFBundleShortVersionString</key><string>2.1.0</string>
-	<key>CFBundleVersion</key><string>3</string>
+	<key>CFBundleDisplayName</key>
+	<string>Kestrel</string>
+	<key>CFBundleExecutable</key>
+	<string>Kestrel</string>
+	<key>CFBundleIdentifier</key>
+	<string>app.kestrel.mac</string>
+	<key>CFBundleName</key>
+	<string>Kestrel</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>2.3.1</string>
+	<key>CFBundleVersion</key>
+	<string>7</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.productivity</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>14.0</string>
+	<key>LSMultipleInstancesProhibited</key>
+	<true/>
 	<key>NSAppTransportSecurity</key>
 	<dict>
-		<key>NSAllowsLocalNetworking</key><true/>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
 	</dict>
-	<key>LSMultipleInstancesProhibited</key><true/>
-	<key>LSMinimumSystemVersion</key><string>14.0</string>
-	<key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
-	<key>NSHighResolutionCapable</key><true/>
-	<key>NSPrincipalClass</key><string>NSApplication</string>
-	<key>NSMicrophoneUsageDescription</key><string>Kestrel listens while you hold Control-Option-Space so you can give it tasks by voice.</string>
-	<key>NSSpeechRecognitionUsageDescription</key><string>Kestrel turns what you say into text so it can act on it.</string>
-	<key>NSAppleEventsUsageDescription</key><string>Kestrel opens, switches and controls apps on your Mac (such as clicking, typing and reading their windows) only when you ask it to.</string>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Kestrel opens, switches and controls apps on your Mac (such as clicking, typing and reading their windows) only when you ask it to.</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Kestrel listens when you talk to it (mic button, Control-Option-Space or hands-free) so you can give it tasks by voice. After a spoken command it keeps listening until you say close.</string>
+	<key>NSPrincipalClass</key>
+	<string>NSApplication</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Kestrel turns what you say into text so it can act on it.</string>
 </dict>
 </plist>
